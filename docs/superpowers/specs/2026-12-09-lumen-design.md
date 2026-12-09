@@ -87,7 +87,9 @@ fondo = "#000000"               # color, o degradado: fondo = { de = "#000", a =
 [[capa]]
 tipo = "svg"                    # estática, se rasteriza una vez
 archivo = "luna.svg"
-x = 0.8; y = 0.15; ancho = 0.08 # fracciones de pantalla
+x = 0.8                         # fracciones de pantalla
+y = 0.15
+ancho = 0.08
 
 [[capa]]
 tipo = "estrellas"
