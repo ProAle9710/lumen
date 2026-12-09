@@ -89,6 +89,7 @@ impl Escena {
     }
 
     pub fn cargar(ruta: &Path) -> Result<Escena, String> {
+        crate::limite_tamano(ruta)?;
         let s = std::fs::read_to_string(ruta)
             .map_err(|e| format!("no se pudo leer {}: {e}", ruta.display()))?;
         let stem = ruta
@@ -217,6 +218,17 @@ fps = 6
         let ruta = dir.join("foo.toml");
         std::fs::write(&ruta, "nombre_largo = \"x\"\n").unwrap();
         assert_eq!(Escena::cargar(&ruta).unwrap().nombre, "foo");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archivo_enorme_se_rechaza() {
+        let dir = std::env::temp_dir().join(format!("lumen-escena3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ruta = dir.join("grande.toml");
+        std::fs::write(&ruta, "#".repeat((crate::MAX_ARCHIVO + 1) as usize)).unwrap();
+        let err = Escena::cargar(&ruta).unwrap_err();
+        assert!(err.contains("1 MiB"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

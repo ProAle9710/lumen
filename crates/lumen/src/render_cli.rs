@@ -57,7 +57,7 @@ pub fn ejecutar(args: &[String]) -> Result<(), String> {
     }
     let dir = o.escena.parent().unwrap_or(Path::new("."));
     let fps_max = Config::default().fps_max;
-    let mut motor = Motor::new(&esc, dir, o.ancho, o.alto, fps_max, o.semilla);
+    let mut motor = Motor::new(&esc, dir, o.ancho, o.alto, 1.0, fps_max, o.semilla);
     std::fs::create_dir_all(&o.salida)
         .map_err(|e| format!("no se pudo crear {}: {e}", o.salida.display()))?;
 

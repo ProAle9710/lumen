@@ -5,10 +5,11 @@ use crate::escena::CapaDef;
 use crate::geom::Rect;
 use std::path::Path;
 
-/// Tamaños y distancias en píxeles de los params de una capa son píxeles
-/// lógicos: la capa los multiplica por `escala_px`. Hoy `escala_px` es siempre
-/// 1.0; la ventana aplica la `escala` del usuario renderizando una superficie
-/// más pequeña.
+/// Los tamaños y distancias en píxeles de los params de una capa son píxeles
+/// lógicos: la capa los multiplica por `escala_px`. `escala_px` es el factor
+/// entre píxeles lógicos y píxeles del lienzo (p. ej. 0.5 si se renderiza a
+/// media resolución). Hoy los binarios pasan 1.0: la ventana aplica la `escala`
+/// del usuario renderizando una superficie más pequeña con sus px lógicos.
 pub struct Contexto {
     pub ancho: u32,
     pub alto: u32,
@@ -37,20 +38,127 @@ pub trait Capa {
     fn fps(&self) -> u32;
 }
 
-pub fn construir_capa(def: &CapaDef, ctx: &Contexto, _dir: &Path) -> Result<Box<dyn Capa>, String> {
-    match def.tipo.as_str() {
-        "parpadeo" => Ok(Box::new(parpadeo::Parpadeo::nueva(def, ctx)?)),
+/// Tope duro de elementos por capa (`cantidad`).
+pub const MAX_CANTIDAD: i64 = 5000;
+
+/// Construye una capa. Los avisos de los params (claves desconocidas, valores
+/// fuera de rango) se añaden a `avisos` con el prefijo de la capa.
+pub fn construir_capa(
+    def: &CapaDef,
+    ctx: &Contexto,
+    _dir: &Path,
+    avisos: &mut Vec<String>,
+) -> Result<Box<dyn Capa>, String> {
+    let mut locales = Vec::new();
+    let r: Result<Box<dyn Capa>, String> = match def.tipo.as_str() {
+        "parpadeo" => {
+            parpadeo::Parpadeo::nueva(def, ctx, &mut locales).map(|c| Box::new(c) as Box<dyn Capa>)
+        }
         otro => Err(format!("tipo de capa desconocido: \"{otro}\"")),
+    };
+    avisos.extend(
+        locales
+            .into_iter()
+            .map(|a| format!("capa \"{}\": {a}", def.tipo)),
+    );
+    r
+}
+
+/// Lee un número (entero o flotante). Si falta, usa `defecto` sin avisar; si
+/// no es número o no es finito, avisa y usa `defecto`.
+pub fn num(p: &toml::Table, clave: &str, defecto: f64, avisos: &mut Vec<String>) -> f64 {
+    let v = match p.get(clave) {
+        None => return defecto,
+        Some(toml::Value::Float(f)) => *f,
+        Some(toml::Value::Integer(i)) => *i as f64,
+        Some(_) => {
+            avisos.push(format!("{clave}: se esperaba un número, se usa {defecto}"));
+            return defecto;
+        }
+    };
+    if v.is_finite() {
+        v
+    } else {
+        avisos.push(format!("{clave}: valor no finito, se usa {defecto}"));
+        defecto
     }
 }
 
-/// Lee un número (entero o flotante) de los params.
-pub fn num(p: &toml::Table, clave: &str, defecto: f64) -> Result<f64, String> {
-    match p.get(clave) {
-        None => Ok(defecto),
-        Some(toml::Value::Float(f)) => Ok(*f),
-        Some(toml::Value::Integer(i)) => Ok(*i as f64),
-        Some(_) => Err(format!("{clave}: se esperaba un número")),
+/// Entero (también un flotante entero) ajustado a `min..=max`, con aviso.
+pub fn entero_rango(
+    p: &toml::Table,
+    clave: &str,
+    defecto: i64,
+    min: i64,
+    max: i64,
+    avisos: &mut Vec<String>,
+) -> i64 {
+    let v = match p.get(clave) {
+        None => return defecto,
+        Some(toml::Value::Integer(i)) => *i,
+        Some(toml::Value::Float(f)) if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 => {
+            *f as i64
+        }
+        Some(_) => {
+            avisos.push(format!("{clave}: se esperaba un entero, se usa {defecto}"));
+            return defecto;
+        }
+    };
+    let aj = v.clamp(min, max);
+    if aj != v {
+        avisos.push(format!(
+            "{clave} = {v} fuera de rango ({min}–{max}), se usa {aj}"
+        ));
+    }
+    aj
+}
+
+/// Par `[a, b]` de números: si a > b se intercambian y cada uno se ajusta a
+/// `min..=max`, con aviso. Un valor mal formado usa `defecto`.
+pub fn rango2(
+    p: &toml::Table,
+    clave: &str,
+    defecto: (f64, f64),
+    min: f64,
+    max: f64,
+    avisos: &mut Vec<String>,
+) -> (f64, f64) {
+    let Some(v) = p.get(clave) else {
+        return defecto;
+    };
+    let par = v.as_array().filter(|a| a.len() == 2).and_then(|a| {
+        let f = |x: &toml::Value| match x {
+            toml::Value::Float(f) if f.is_finite() => Some(*f),
+            toml::Value::Integer(i) => Some(*i as f64),
+            _ => None,
+        };
+        Some((f(&a[0])?, f(&a[1])?))
+    });
+    let Some((mut a, mut b)) = par else {
+        avisos.push(format!(
+            "{clave}: se esperaba [min, max] de números, se usa {defecto:?}"
+        ));
+        return defecto;
+    };
+    if a > b {
+        avisos.push(format!("{clave}: min > max, se intercambian"));
+        std::mem::swap(&mut a, &mut b);
+    }
+    let (ca, cb) = (a.clamp(min, max), b.clamp(min, max));
+    if (ca, cb) != (a, b) {
+        avisos.push(format!(
+            "{clave} fuera de rango ({min}–{max}), se ajusta a [{ca}, {cb}]"
+        ));
+    }
+    (ca, cb)
+}
+
+/// Avisa de las claves de `p` que no están en `conocidas`.
+pub fn avisar_desconocidas(p: &toml::Table, conocidas: &[&str], avisos: &mut Vec<String>) {
+    for k in p.keys() {
+        if !conocidas.contains(&k.as_str()) {
+            avisos.push(format!("parámetro desconocido \"{k}\" (se ignora)"));
+        }
     }
 }
 
@@ -59,5 +167,57 @@ pub fn color(p: &toml::Table, clave: &str, defecto: Color) -> Result<Color, Stri
         None => Ok(defecto),
         Some(toml::Value::String(s)) => s.parse().map_err(|e| format!("{clave}: {e}")),
         Some(_) => Err(format!("{clave}: se esperaba un color \"#rrggbb\"")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tabla(s: &str) -> toml::Table {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn num_rechaza_no_finitos() {
+        let mut av = Vec::new();
+        let t = tabla("a = nan\nb = inf\nc = -inf\nd = 3\ne = \"x\"");
+        assert_eq!(num(&t, "a", 1.0, &mut av), 1.0);
+        assert_eq!(num(&t, "b", 2.0, &mut av), 2.0);
+        assert_eq!(num(&t, "c", 3.0, &mut av), 3.0);
+        assert_eq!(num(&t, "d", 0.0, &mut av), 3.0);
+        assert_eq!(num(&t, "e", 4.0, &mut av), 4.0);
+        assert_eq!(num(&t, "falta", 5.0, &mut av), 5.0);
+        assert_eq!(av.len(), 4);
+    }
+
+    #[test]
+    fn entero_rango_ajusta_y_avisa() {
+        let mut av = Vec::new();
+        let t = tabla("n = 99999999999\nm = -4\nf = 7.0\ng = 2.5");
+        assert_eq!(entero_rango(&t, "n", 10, 0, MAX_CANTIDAD, &mut av), 5000);
+        assert_eq!(entero_rango(&t, "m", 10, 0, MAX_CANTIDAD, &mut av), 0);
+        assert_eq!(entero_rango(&t, "f", 10, 0, MAX_CANTIDAD, &mut av), 7);
+        assert_eq!(entero_rango(&t, "g", 10, 0, MAX_CANTIDAD, &mut av), 10);
+        assert_eq!(av.len(), 3);
+    }
+
+    #[test]
+    fn rango2_intercambia_ajusta_y_rechaza() {
+        let mut av = Vec::new();
+        let t = tabla("a = [2.0, 1.0]\nb = [0, 1e30]\nc = [1, 2, 3]\nd = [nan, 1.0]");
+        assert_eq!(rango2(&t, "a", (0.0, 9.0), 0.0, 10.0, &mut av), (1.0, 2.0));
+        assert_eq!(rango2(&t, "b", (0.0, 9.0), 0.0, 10.0, &mut av), (0.0, 10.0));
+        assert_eq!(rango2(&t, "c", (0.5, 9.0), 0.0, 10.0, &mut av), (0.5, 9.0));
+        assert_eq!(rango2(&t, "d", (0.7, 9.0), 0.0, 10.0, &mut av), (0.7, 9.0));
+        assert_eq!(av.len(), 4);
+    }
+
+    #[test]
+    fn desconocidas_se_avisan() {
+        let mut av = Vec::new();
+        avisar_desconocidas(&tabla("x = 1\nzzz = 2"), &["x"], &mut av);
+        assert_eq!(av.len(), 1);
+        assert!(av[0].contains("zzz"));
     }
 }

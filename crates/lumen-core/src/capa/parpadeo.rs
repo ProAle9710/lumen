@@ -1,4 +1,4 @@
-use super::{color, num, Capa, Contexto};
+use super::{avisar_desconocidas, color, num, Capa, Contexto};
 use crate::color::Color;
 use crate::escena::CapaDef;
 use crate::geom::Rect;
@@ -12,13 +12,20 @@ pub struct Parpadeo {
 }
 
 impl Parpadeo {
-    pub fn nueva(def: &CapaDef, ctx: &Contexto) -> Result<Parpadeo, String> {
+    pub fn nueva(
+        def: &CapaDef,
+        ctx: &Contexto,
+        avisos: &mut Vec<String>,
+    ) -> Result<Parpadeo, String> {
         let p = &def.params;
-        let x = num(p, "x", 0.5)?;
-        let y = num(p, "y", 0.5)?;
-        let lado = num(p, "lado", 8.0)?.round().max(1.0) as u32;
-        let periodo = num(p, "periodo", 1.0)?;
-        if !(periodo.is_finite() && periodo > 0.0) {
+        avisar_desconocidas(p, &["x", "y", "lado", "periodo", "color"], avisos);
+        let x = num(p, "x", 0.5, avisos);
+        let y = num(p, "y", 0.5, avisos);
+        let lado = (num(p, "lado", 8.0, avisos) * ctx.escala_px as f64)
+            .round()
+            .clamp(1.0, 16384.0) as u32;
+        let periodo = num(p, "periodo", 1.0, avisos);
+        if periodo <= 0.0 {
             return Err("periodo: debe ser mayor que 0".to_string());
         }
         let color = color(
@@ -33,8 +40,8 @@ impl Parpadeo {
         )?;
         Ok(Parpadeo {
             rect: Rect {
-                x: (x * ctx.ancho as f64).round() as i32,
-                y: (y * ctx.alto as f64).round() as i32,
+                x: (x * ctx.ancho as f64).round().clamp(-1e9, 1e9) as i32,
+                y: (y * ctx.alto as f64).round().clamp(-1e9, 1e9) as i32,
                 w: lado,
                 h: lado,
             },

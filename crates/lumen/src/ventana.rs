@@ -57,7 +57,7 @@ fn construir_motor(cfg: &Config, ancho: u32, alto: u32) -> Motor {
             (vacia, cfg.carpeta.clone())
         }
     };
-    let motor = Motor::new(&esc, &dir, ancho, alto, cfg.fps_max, 0);
+    let motor = Motor::new(&esc, &dir, ancho, alto, 1.0, cfg.fps_max, 0);
     for a in motor.avisos() {
         eprintln!("lumen: {a}");
     }

@@ -17,10 +17,10 @@ impl EstadoCapa {
     fn vencida(&self, t: f64) -> bool {
         match self.ultimo {
             None => true,
-            Some(u) => {
-                t + EPS >= u + self.intervalo
-                    && self.capa.proximo_cambio(u).is_some_and(|c| c <= t + EPS)
-            }
+            // El límite de fps solo gobierna cuándo se programa el tick
+            // (`proximo`); si otro tick ya ocurre, una capa con cambio
+            // pendiente se actualiza para que el marco sea exacto.
+            Some(u) => self.capa.proximo_cambio(u).is_some_and(|c| c <= t + EPS),
         }
     }
 
@@ -42,6 +42,7 @@ pub struct Motor {
     alto: u32,
     fps_max: u32,
     semilla: u64,
+    escala_px: f32,
     base: Pixmap,
     marco: Pixmap,
     capas: Vec<EstadoCapa>,
@@ -119,13 +120,14 @@ fn construir(
     dir: &Path,
     ancho: u32,
     alto: u32,
+    escala_px: f32,
     fps_max: u32,
     semilla: u64,
 ) -> (Pixmap, Vec<EstadoCapa>, Vec<String>) {
     let ctx = Contexto {
         ancho,
         alto,
-        escala_px: 1.0,
+        escala_px,
         semilla,
     };
     let mut base = nuevo_pixmap(ancho, alto);
@@ -133,7 +135,7 @@ fn construir(
     let mut avisos = esc.avisos.clone();
     let mut capas = Vec::new();
     for (i, def) in esc.capas.iter().enumerate() {
-        match construir_capa(def, &ctx, dir) {
+        match construir_capa(def, &ctx, dir, &mut avisos) {
             Ok(capa) => {
                 capa.pintar_base(&mut base);
                 let fps = capa.fps().clamp(1, fps_max);
@@ -150,17 +152,20 @@ fn construir(
 }
 
 impl Motor {
+    /// `escala_px`: factor de los px lógicos de los params a px del lienzo
+    /// (ver `Contexto`).
     pub fn new(
         esc: &Escena,
         dir: &Path,
         ancho: u32,
         alto: u32,
+        escala_px: f32,
         fps_max: u32,
         semilla: u64,
     ) -> Motor {
         let (ancho, alto) = (ancho.max(1), alto.max(1));
         let fps_max = fps_max.max(1);
-        let (base, capas, avisos) = construir(esc, dir, ancho, alto, fps_max, semilla);
+        let (base, capas, avisos) = construir(esc, dir, ancho, alto, escala_px, fps_max, semilla);
         let marco = base.clone();
         Motor {
             esc: esc.clone(),
@@ -169,6 +174,7 @@ impl Motor {
             alto,
             fps_max,
             semilla,
+            escala_px,
             base,
             marco,
             capas,
@@ -191,6 +197,12 @@ impl Motor {
     /// El próximo `tick` repinta y devuelve la pantalla completa.
     pub fn forzar_completo(&mut self) {
         self.completo = true;
+    }
+
+    /// Capacidad en bytes del buffer de trabajo (para tests).
+    #[doc(hidden)]
+    pub fn capacidad_scratch(&self) -> usize {
+        self.scratch.capacity()
     }
 
     pub fn avisos(&self) -> &[String] {
@@ -223,7 +235,16 @@ impl Motor {
                 .collect();
             fusionar(recortados, MAX_RECTS)
         };
+        let total = self.rect_total();
         for r in &rects {
+            if *r == total {
+                // Pantalla completa: directo al marco, sin crecer el buffer.
+                self.marco.data_mut().copy_from_slice(self.base.data());
+                for c in &self.capas {
+                    c.capa.pintar(&mut self.marco, r);
+                }
+                continue;
+            }
             let mut buf = std::mem::take(&mut self.scratch);
             buf.resize(r.w as usize * r.h as usize * 4, 0);
             let size = tiny_skia::IntSize::from_wh(r.w, r.h).expect("rect no vacío");
@@ -252,6 +273,7 @@ impl Motor {
             &self.dir,
             self.ancho,
             self.alto,
+            self.escala_px,
             self.fps_max,
             self.semilla,
         );
@@ -268,10 +290,11 @@ impl Motor {
         dir: &Path,
         ancho: u32,
         alto: u32,
+        escala_px: f32,
         semilla: u64,
         t: f64,
     ) -> Pixmap {
-        let mut m = Motor::new(esc, dir, ancho, alto, 60, semilla);
+        let mut m = Motor::new(esc, dir, ancho, alto, escala_px, 60, semilla);
         let mut descartado = Vec::new();
         for c in &mut m.capas {
             c.capa.actualizar(t, &mut descartado);
@@ -336,7 +359,7 @@ mod tests {
     #[test]
     fn capa_sin_cambios_se_inicializa_en_el_primer_tick() {
         let esc = Escena::desde_str("[[capa]]\ntipo = \"parpadeo\"\nlado = 20\n").unwrap();
-        let mut m = Motor::new(&esc, Path::new("."), 100, 100, 10, 1);
+        let mut m = Motor::new(&esc, Path::new("."), 100, 100, 1.0, 10, 1);
         let rect = Rect {
             x: 55,
             y: 55,

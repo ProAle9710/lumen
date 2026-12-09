@@ -165,6 +165,9 @@ impl Config {
 
     /// Archivo ausente = valores por defecto sin error.
     pub fn cargar(ruta: &Path) -> (Config, Vec<String>) {
+        if let Err(e) = crate::limite_tamano(ruta) {
+            return (Config::default(), vec![e]);
+        }
         match std::fs::read_to_string(ruta) {
             Ok(s) => Config::desde_str(&s),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), Vec::new()),
@@ -263,6 +266,19 @@ mod tests {
         let (c, a) = Config::desde_str("orden = \"ALEATORIO\"\n");
         assert_eq!(c.orden, Orden::Aleatorio);
         assert!(a.is_empty());
+    }
+
+    #[test]
+    fn config_enorme_se_rechaza() {
+        let dir = std::env::temp_dir().join(format!("lumen-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ruta = dir.join("config.toml");
+        std::fs::write(&ruta, "#".repeat((crate::MAX_ARCHIVO + 1) as usize)).unwrap();
+        let (c, avisos) = Config::cargar(&ruta);
+        assert_eq!(c, Config::default());
+        assert_eq!(avisos.len(), 1);
+        assert!(avisos[0].contains("1 MiB"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
