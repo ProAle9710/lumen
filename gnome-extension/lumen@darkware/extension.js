@@ -24,6 +24,12 @@ const ESPERA_MAX_S = 60;
 const KILL_TRAS_MS = 3000;
 const REINTENTO_SOCKET_MS = 500;
 const MAX_REINTENTOS_SOCKET = 20;
+const ENVIO_TIMEOUT_MS = 2000;
+
+// Proceso del motor anterior (de una instancia ya desactivada) que aún no ha terminado.
+// Evita que un disable->enable rápido deje dos motores solapados sobre lumen.sock.
+let procViejo = null;
+let esperaViejo = [];
 
 const esRenderer = w => w?.title === TITULO;
 
@@ -64,11 +70,19 @@ class Motor {
         this._enviado = null;        // último estado confirmado al motor actual
         this._enviando = false;
         this._socketRetryId = 0;
-        this._cancel = new Gio.Cancellable();
+        this._cancel = null;         // Cancellable del envío en curso
+        this._timeoutId = 0;         // timeout de 2 s del envío en curso
+        this._espera = null;         // callback registrado esperando al motor viejo
     }
 
     iniciar() {
         this._parado = false;
+        if (procViejo) {
+            // El motor anterior sigue vivo (SIGTERM enviado, force_exit a los 3 s): esperar.
+            this._espera = () => { this._espera = null; this._lanzar(); };
+            esperaViejo.push(this._espera);
+            return;
+        }
         this._lanzar();
     }
 
@@ -87,10 +101,17 @@ class Motor {
         this._proc = proc;
         this._gen++;
         this._enviado = null;
+        if (this._socketRetryId) { GLib.source_remove(this._socketRetryId); this._socketRetryId = 0; }
         proc.wait_async(null, (p, res) => {
             try { p.wait_finish(res); } catch (_e) { /* ignorar */ }
             if (this._proc === p) this._proc = null;
             if (this._killId) { GLib.source_remove(this._killId); this._killId = 0; }
+            if (procViejo === p) {
+                procViejo = null;
+                const esperas = esperaViejo;
+                esperaViejo = [];
+                esperas.forEach(f => f());
+            }
             if (this._parado) return;
             this._tras_salida((GLib.get_monotonic_time() - t0) / 1e6);
         });
@@ -128,7 +149,11 @@ class Motor {
         this._enviando = true;
         this._orden(pausa ? 'pausa' : 'sigue', ok => {
             this._enviando = false;
-            if (this._parado || gen !== this._gen) return;
+            if (this._parado) return;
+            if (gen !== this._gen) {
+                this._intentarEnviar(0); // el motor se reinició: reenviar el estado actual
+                return;
+            }
             if (ok) {
                 this._enviado = pausa;
                 this._intentarEnviar(0); // por si cambió mientras tanto
@@ -147,34 +172,51 @@ class Motor {
     _orden(texto, cb) {
         const ruta = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lumen.sock']);
         const cliente = new Gio.SocketClient();
-        const cancel = this._cancel;
+        const cancel = new Gio.Cancellable();
+        this._cancel = cancel;
+        let hecho = false;
+        let conn = null;
+        const fin = ok => {
+            if (hecho) return;
+            hecho = true;
+            if (this._timeoutId) { GLib.source_remove(this._timeoutId); this._timeoutId = 0; }
+            if (this._cancel === cancel) this._cancel = null;
+            if (conn) { try { conn.close(null); } catch (_e) { /* ya cerrada */ } }
+            cb(ok);
+        };
+        // Si el motor no contesta en 2 s se cancela y se reintenta según la política normal.
+        this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ENVIO_TIMEOUT_MS, () => {
+            this._timeoutId = 0;
+            cancel.cancel();
+            fin(false);
+            return GLib.SOURCE_REMOVE;
+        });
         cliente.connect_async(new Gio.UnixSocketAddress({path: ruta}), cancel, (c, res) => {
-            let conn;
             try {
                 conn = c.connect_finish(res);
             } catch (_e) {
-                cb(false);
+                fin(false);
                 return;
             }
-            const fin = ok => { try { conn.close(null); } catch (_e) { /* ya cerrada */ } cb(ok); };
-            const out = conn.get_output_stream();
-            out.write_all_async(new TextEncoder().encode(`${texto}\n`), GLib.PRIORITY_DEFAULT, cancel, (o, r2) => {
-                try {
-                    o.write_all_finish(r2);
-                } catch (_e) {
-                    fin(false);
-                    return;
-                }
-                const inp = new Gio.DataInputStream({base_stream: conn.get_input_stream()});
-                inp.read_line_async(GLib.PRIORITY_DEFAULT, cancel, (i, r3) => {
+            if (hecho) { try { conn.close(null); } catch (_e) { /* nada */ } return; }
+            conn.get_output_stream().write_all_async(new TextEncoder().encode(`${texto}\n`),
+                GLib.PRIORITY_DEFAULT, cancel, (o, r2) => {
                     try {
-                        i.read_line_finish_utf8(r3);
-                        fin(true);
+                        o.write_all_finish(r2);
                     } catch (_e) {
                         fin(false);
+                        return;
                     }
+                    const inp = new Gio.DataInputStream({base_stream: conn.get_input_stream()});
+                    inp.read_line_async(GLib.PRIORITY_DEFAULT, cancel, (i, r3) => {
+                        try {
+                            i.read_line_finish_utf8(r3);
+                            fin(true);
+                        } catch (_e) {
+                            fin(false);
+                        }
+                    });
                 });
-            });
         });
     }
 
@@ -183,9 +225,15 @@ class Motor {
         this._parado = true;
         if (this._reintentoId) { GLib.source_remove(this._reintentoId); this._reintentoId = 0; }
         if (this._socketRetryId) { GLib.source_remove(this._socketRetryId); this._socketRetryId = 0; }
-        this._cancel.cancel();
+        if (this._timeoutId) { GLib.source_remove(this._timeoutId); this._timeoutId = 0; }
+        this._cancel?.cancel();
+        if (this._espera) {
+            esperaViejo = esperaViejo.filter(f => f !== this._espera);
+            this._espera = null;
+        }
         const proc = this._proc;
         if (!proc) return;
+        procViejo = proc;
         try { proc.send_signal(15); } catch (_e) { /* ya muerto */ }
         // El callback de wait_async (en _lanzar) quita este timeout al terminar el proceso.
         this._killId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, KILL_TRAS_MS, () => {
@@ -216,14 +264,14 @@ class CapaMonitor {
             width: mon ? mon.width : backgroundActor.width,
             height: mon ? mon.height : backgroundActor.height,
         });
-        this._raiz.connect('destroy', () => this._soltar());
+        this._raiz.connect('destroy', () => { this._soltar(); this._raiz = null; });
         backgroundActor.add_child(this._raiz);
         this.intentar();
     }
 
     /** Crea el clon si ya existe la ventana del motor. */
     intentar() {
-        if (this._clone) return;
+        if (this._clone || !this._raiz) return;
         const actor = this._ventanaActores().find(a => esRenderer(a.meta_window));
         if (!actor) return;
         // FILL: el clon se estira al tamaño del monitor aunque la ventana sea menor (escala < 1).
@@ -253,8 +301,9 @@ class CapaMonitor {
 
     destruir() {
         this._soltar();
-        this._raiz?.destroy();
+        const raiz = this._raiz;
         this._raiz = null;
+        raiz?.destroy();
     }
 }
 
@@ -278,9 +327,12 @@ class Pausa {
         this._config = config;
         this._motor = motor;
         this._senales = [];
+        this._foco = null;
+        this._focoId = 0;
         this._idleId = 0;
         this._ultimo = null;
-        this._conectar(global.display, 'notify::focus-window');
+        this._conectar(global.display, 'notify::focus-window', () => { this._seguirFoco(); this._programar(); });
+        this._seguirFoco();
         this._conectar(global.display, 'in-fullscreen-changed');
         this._conectar(global.display, 'window-entered-monitor');
         this._conectar(global.display, 'window-left-monitor');
@@ -298,9 +350,15 @@ class Pausa {
         this._programar();
     }
 
-    _conectar(obj, senal) {
+    _seguirFoco() {
+        if (this._foco && this._focoId) this._foco.disconnect(this._focoId);
+        this._foco = global.display.focus_window;
+        this._focoId = this._foco ? this._foco.connect('notify::appears-focused', () => this._programar()) : 0;
+    }
+
+    _conectar(obj, senal, cb = () => this._programar()) {
         try {
-            this._senales.push([obj, obj.connect(senal, () => this._programar())]);
+            this._senales.push([obj, obj.connect(senal, cb)]);
         } catch (e) {
             console.warn(`Lumen: no se pudo conectar ${senal}: ${e.message}`);
         }
@@ -345,8 +403,15 @@ class Pausa {
 
     destruir() {
         if (this._idleId) { GLib.source_remove(this._idleId); this._idleId = 0; }
-        for (const [obj, id] of this._senales) obj.disconnect(id);
+        for (const [obj, id] of this._senales) {
+            try { obj.disconnect(id); } catch (_e) { /* ya desconectada */ }
+        }
         this._senales = [];
+        if (this._foco && this._focoId) {
+            try { this._foco.disconnect(this._focoId); } catch (_e) { /* ventana destruida */ }
+        }
+        this._foco = null;
+        this._focoId = 0;
     }
 }
 
@@ -356,11 +421,21 @@ class Pausa {
 export default class LumenExtension extends Extension {
     enable() {
         this._activa = false;
-        if (this._hanabiActivo()) {
-            console.warn('Lumen: Hanabi está activo; desactívalo para usar Lumen');
+        const hanabi = this._estadoHanabi();
+        if (hanabi) {
+            console.warn(`Lumen: Hanabi está ${hanabi}; desactívalo para usar Lumen`);
             return;
         }
         this._activa = true;
+        try {
+            this._habilitar();
+        } catch (e) {
+            console.error(`Lumen: error al activar: ${e.message}\n${e.stack}`);
+            this.disable();
+        }
+    }
+
+    _habilitar() {
         this._config = leerConfig();
         this._inyecciones = new InjectionManager();
         this._capas = new Set();
@@ -394,30 +469,45 @@ export default class LumenExtension extends Extension {
     disable() {
         if (!this._activa) return;
         this._activa = false;
-        if (this._startupId) { Main.layoutManager.disconnect(this._startupId); this._startupId = 0; }
-        this._pausa?.destruir();
-        this._pausa = null;
-        this._motor?.detener();
-        this._motor = null;
-        for (const [obj, id] of this._wmSenales) obj.disconnect(id);
-        this._wmSenales = [];
-        for (const w of [...this._ventanas.keys()]) this._soltar(w);
-        this._ventanas = null;
-        for (const c of this._capas) c.destruir();
-        this._capas.clear();
-        this._inyecciones.clear();
-        this._inyecciones = null;
-        this._recargarFondos(); // el fondo normal de GNOME vuelve
-        this._config = null;
+        const paso = (nombre, f) => {
+            try { f(); } catch (e) { console.warn(`Lumen: error en disable (${nombre}): ${e.message}`); }
+        };
+        try {
+            paso('startup', () => {
+                if (this._startupId) Main.layoutManager.disconnect(this._startupId);
+                this._startupId = 0;
+            });
+            paso('pausa', () => this._pausa?.destruir());
+            this._pausa = null;
+            paso('motor', () => this._motor?.detener());
+            this._motor = null;
+            paso('señales wm', () => {
+                for (const [obj, id] of this._wmSenales ?? []) obj.disconnect(id);
+            });
+            this._wmSenales = [];
+            paso('ventanas', () => {
+                for (const w of [...(this._ventanas?.keys() ?? [])]) this._soltar(w);
+            });
+            this._ventanas = null;
+            paso('capas', () => {
+                for (const c of this._capas ?? []) paso('capa', () => c.destruir());
+                this._capas?.clear();
+            });
+        } finally {
+            paso('overrides', () => this._inyecciones?.clear());
+            this._inyecciones = null;
+            paso('fondos', () => this._recargarFondos()); // el fondo normal de GNOME vuelve
+            this._config = null;
+        }
     }
 
-    _hanabiActivo() {
+    /** Devuelve 'activo', 'habilitado' o null. */
+    _estadoHanabi() {
         try {
-            if (Main.extensionManager.lookup(HANABI)?.state === EXTENSION_ACTIVA) return true;
-            return global.settings.get_strv('enabled-extensions').includes(HANABI);
-        } catch (_e) {
-            return false;
-        }
+            if (Main.extensionManager.lookup(HANABI)?.state === EXTENSION_ACTIVA) return 'activo';
+            if (global.settings.get_strv('enabled-extensions').includes(HANABI)) return 'habilitado';
+        } catch (_e) { /* ignorar */ }
+        return null;
     }
 
     _recargarFondos() {
