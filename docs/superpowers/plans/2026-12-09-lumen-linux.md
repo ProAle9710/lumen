@@ -321,7 +321,7 @@ install.sh
   3. crear `~/.config/lumen/config.toml` con los valores por defecto si no existe;
   4. `gnome-extensions disable hanabi-extension@jeffshee.github.io`;
   5. avisar de que hay que iniciar sesión de nuevo para activar `lumen@darkware`.
-- `live-wallpaper-auto`: `UUID=lumen@darkware` en vez de Hanabi. Se mantiene el resto (ahorro de energía, juegos, parche de Hide Top Bar).
+- `live-wallpaper-auto`: **solo si el usuario lo confirma** (durante las pruebas pidió que Lumen corra siempre): `UUID=lumen@darkware` en vez de Hanabi. Se mantiene el resto (ahorro de energía, juegos, parche de Hide Top Bar).
 
 - [ ] **Step 1:** Ejecutar `./install.sh` dos veces: la segunda no cambia nada ni pisa escenas o config.
 - [ ] **Step 2:** Cambiar `live-wallpaper-auto` y reiniciar su servicio (`systemctl --user restart live-wallpaper-auto`). Comprobar que en power-saver la extensión Lumen se desactiva y vuelve después.

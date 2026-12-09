@@ -6,10 +6,22 @@ Modo: delegación (implementador → verificador → revisor; auditor al cerrar 
 | Bloque | Tareas | Estado |
 |---|---|---|
 | A: motor base | 1, 2, 3 | hecho (pendiente auditoría) |
-| B: ventana, extensión, puerta de riesgo | 4, 5, 6 | pendiente |
+| B: ventana, extensión, puerta de riesgo | 4, 5, 6 | hecho (pendiente auditoría) |
 | C: capas, rotación, escenas, opciones | 7, 8, 9 | pendiente |
 | D: instalación y medición final | 10 | pendiente |
 
 ## Registro
 - 2026-12-09: plan aprobado; empieza el bloque A.
 - 2026-12-09: tareas 1–3 hechas y revisadas (bf0f221, d6df704); contrato de `pintar` cambiado a lienzo del tamaño del recorte.
+- 2026-12-09: auditoría del bloque A: cumple, sin críticos. Pendiente antes de Task 7 (después de Task 4, para no chocar con ella):
+  1. `escala_px` como parámetro de `Motor::new`/`render_completo` (test escala 0.5).
+  2. `num` rechaza NaN/inf; helpers `entero_rango`/`rango2` con límites duros (`cantidad` ≤ 5000).
+  3. `verificar_incremental` recibe `fps_max` y hace tick solo en los instantes de `proximo_tick`.
+  4. Tick a pantalla completa sin scratch (RSS); en el fundido, el motor saliente queda como marco congelado.
+  Más adelante: defaults de HOME fuera del core (Windows), avisar de params desconocidos, límite de 1 MB en archivos de escena/config.
+- 2026-12-09: Task 4 hecha (28fed04). Prueba manual real: ventana, socket (`pausa`/`sigue` → ok, basura → `orden desconocida`), socket borrado al salir. CPU ~0 (8 ticks de CPU en total), ~4 despertares/s con `parpadeo` a 1 s: sin bucle activo. **RSS 46 MB: por encima del objetivo de 40 MB**, revisar tras el punto 4 de la auditoría.
+  Revisión Task 4 pendiente de aplicar (después de las correcciones de core, que tocan ventana.rs/render_cli.rs): socket con un hilo por conexión y timeout de escritura; no robar el socket de una instancia viva; permisos 0600; `try_from_secs_f64` + `checked_add`; render_cli `forzar_completo` al inicio y tope de ticks; reutilizar Vec por cuadro; reintento si el tamaño del buffer no coincide; errores de creación → código de salida ≠ 0; `siguiente`/`recarga` → "no implementado"; `ScaleFactorChanged`.
+- 2026-12-09: correcciones de auditoría A (f0cd8df) y de revisión de Task 4 (507da58). Desglose de RSS medido por el implementador: 38,4 MB = 2 buffers wl_shm (16,2) + base y marco del motor (16,2) + binario (5) + heap (1). Los 46 MB de la prueba manual serían un tercer buffer retenido por el compositor. Optimización posible más adelante: no duplicar base y marco cuando el fondo es de color liso sin capas estáticas (−8 MB).
+- 2026-12-09: Hanabi desinstalado por petición del usuario. **Durante las pruebas, Lumen se ejecuta siempre, sin importar el modo de energía ni si hay un juego** (petición del usuario). `live-wallpaper-auto` sigue apuntando al UUID de Hanabi (no toca Lumen); la integración con ahorro y juegos queda para Task 10, y no se activa hasta que el usuario lo pida.
+- 2026-12-09: Task 5 corregida (81a9104) e instalada en vivo (binario, extensión, escena de prueba `~/.local/share/lumen/prueba/parpadeo.toml`, config apuntando ahí); `lumen@darkware` añadida a enabled-extensions. Falta: que el usuario reinicie sesión (cuando termine de jugar) para la prueba en vivo y la puerta de riesgo (Task 6).
+- 2026-12-09: prueba en vivo OK tras quitar `hanabi-extension` de `enabled-extensions` (la guarda de Lumen lo detectaba). **Puerta de riesgo aprobada: 4% GPU con Lumen frente a 1% sin fondo**, CPU 0,3%, RSS 37 MB (docs/mediciones.md). Pendiente de confirmar con el usuario: que `lumen-renderer` no salga en Alt-Tab, la vista general ni el dock.
