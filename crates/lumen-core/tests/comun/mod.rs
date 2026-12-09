@@ -16,7 +16,7 @@ pub fn verificar_incremental(escena_toml: &str, ancho: u32, alto: u32, fps_max: 
     while t <= fin {
         let rects = motor.tick(t);
         ticks += 1;
-        assert!(rects.len() <= 32);
+        assert!(rects.len() <= lumen_core::motor::MAX_RECTS_TICK);
         let ref_ = Motor::render_completo(&esc, dir, ancho, alto, 1.0, 1, t);
         if motor.marco().data() != ref_.data() {
             let i = motor

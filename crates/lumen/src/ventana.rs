@@ -58,11 +58,29 @@ fn construir_motor(cfg: &Config, ancho: u32, alto: u32) -> Motor {
             (vacia, cfg.carpeta.clone())
         }
     };
-    let motor = Motor::new(&esc, &dir, ancho, alto, 1.0, cfg.fps_max, 0);
+    let motor = Motor::new(
+        &esc,
+        &dir,
+        ancho,
+        alto,
+        1.0,
+        cfg.fps_max,
+        semilla_aleatoria(),
+    );
     for a in motor.avisos() {
         eprintln!("lumen: {a}");
     }
     motor
+}
+
+/// Semilla aleatoria no nula; se fija al crear el motor para que
+/// `redimensionar` conserve el mismo cielo.
+fn semilla_aleatoria() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+        | 1
 }
 
 /// RGBA premultiplicado -> 0RGB. Sobre un fondo opaco (negro), el compuesto de un
@@ -297,7 +315,9 @@ impl ApplicationHandler<Evento> for App {
 pub fn ejecutar() -> Result<(), String> {
     let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         Some(x) => Path::new(&x).to_path_buf(),
-        None => Path::new(&std::env::var_os("HOME").ok_or("$HOME no está definido")?).join(".config"),
+        None => {
+            Path::new(&std::env::var_os("HOME").ok_or("$HOME no está definido")?).join(".config")
+        }
     };
     let ruta_cfg = base.join("lumen/config.toml");
     let (cfg, avisos) = Config::cargar(&ruta_cfg);

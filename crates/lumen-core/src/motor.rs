@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use tiny_skia::{Pixmap, Transform};
 
 const EPS: f64 = 1e-9;
-const MAX_RECTS: usize = 32;
+/// Máximo de rects por tick; por encima, `fusionar` los agrupa en rejilla.
+pub const MAX_RECTS_TICK: usize = 256;
 
 struct EstadoCapa {
     capa: Box<dyn Capa>,
@@ -233,7 +234,7 @@ impl Motor {
                 .iter()
                 .filter_map(|r| r.recortar(self.ancho, self.alto))
                 .collect();
-            fusionar(recortados, MAX_RECTS)
+            fusionar(recortados, MAX_RECTS_TICK)
         };
         let total = self.rect_total();
         for r in &rects {

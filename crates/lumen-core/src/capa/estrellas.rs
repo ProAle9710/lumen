@@ -12,10 +12,6 @@ const FUNDIDO: f64 = 2.0;
 const CELDA: i32 = 64;
 /// Holgura del rect sucio de cada estrella (borde antialias).
 const MARGEN: f32 = 2.0;
-/// Estrellas que titilan y cambian de valor en un mismo tick, como mucho
-/// (por encima, el motor agrupa los rects y el área sucia se dispara).
-const MAX_CAMBIOS_TICK: usize = 24;
-const MAX_TURNOS: usize = 8;
 
 struct Estrella {
     cx: f32,
@@ -25,8 +21,6 @@ struct Estrella {
     /// 0 = no titila.
     periodo: f64,
     fase: f64,
-    /// Turno (0..pasos) en el que se renueva el brillo de una estrella que titila.
-    turno: u32,
     rect: Rect,
 }
 
@@ -54,8 +48,6 @@ pub struct Estrellas {
     color: Color,
     brillo: (f64, f64),
     n_titilan: usize,
-    /// El brillo de cada estrella que titila se muestrea cada `turnos` ticks, escalonadas.
-    turnos: u32,
     periodo_titileo: (f64, f64),
     fps: u32,
     reordenar: f64,
@@ -120,7 +112,6 @@ impl Estrellas {
             color: col,
             brillo,
             n_titilan,
-            turnos: n_titilan.div_ceil(MAX_CAMBIOS_TICK).clamp(1, MAX_TURNOS) as u32,
             periodo_titileo,
             fps,
             reordenar,
@@ -161,11 +152,6 @@ impl Estrellas {
                     c.rejilla[(fy * cols + fx) as usize].push(i as u32);
                 }
             }
-            let turno = if titila {
-                c.titilan.len() as u32 % self.turnos
-            } else {
-                0
-            };
             if titila {
                 c.titilan.push(i as u32);
             }
@@ -176,7 +162,6 @@ impl Estrellas {
                 base,
                 periodo: if titila { periodo } else { 0.0 },
                 fase,
-                turno,
                 rect,
             });
         }
@@ -215,11 +200,7 @@ impl Estrellas {
     fn valor(&self, e: &Estrella, j: i64, factor: f32) -> u8 {
         let mut v = e.base * factor * (self.color.a as f32 / 255.0);
         if e.periodo > 0.0 {
-            // Muestreo escalonado: el brillo se renueva una vez cada `turnos`
-            // ticks (en el turno de la estrella) y se mantiene entre medias.
-            let turnos = self.turnos as i64;
-            let m = (j - e.turno as i64).div_euclid(turnos) * turnos + e.turno as i64;
-            let ts = m as f64 / self.fps as f64;
+            let ts = j as f64 / self.fps as f64;
             let s = 0.5 + 0.5 * (std::f64::consts::TAU * ts / e.periodo + e.fase).sin();
             v *= (0.35 + 0.65 * s) as f32;
         }

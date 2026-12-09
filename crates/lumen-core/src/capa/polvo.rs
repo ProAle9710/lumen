@@ -8,10 +8,6 @@ use crate::geom::Rect;
 
 /// Holgura del rect sucio de cada partícula (borde antialias).
 const MARGEN: f32 = 2.0;
-/// Partículas que se mueven en un mismo tick, como mucho (por encima, el motor
-/// agrupa los rects y el área sucia se dispara).
-const MAX_CAMBIOS_TICK: usize = 24;
-const MAX_TURNOS: usize = 8;
 
 struct Particula {
     /// Posición inicial en el dominio envolvente (px).
@@ -21,8 +17,6 @@ struct Particula {
     vy: f64,
     r: f32,
     alfa: u8,
-    /// Turno (0..turnos) en el que la partícula avanza.
-    turno: u32,
     /// Posición cuantizada (px enteros) y rect de lo último informado.
     pos: Option<(i32, i32)>,
 }
@@ -36,7 +30,6 @@ pub struct Polvo {
     margen: f64,
     color: Color,
     fps: u32,
-    turnos: u32,
     parts: Vec<Particula>,
 }
 
@@ -78,9 +71,8 @@ impl Polvo {
         let (dw, dh) = (ancho + 2.0 * margen, alto + 2.0 * margen);
         let (dx, dy) = (direccion.to_radians().cos(), direccion.to_radians().sin());
         let mut rng = Rng::new(semilla_efectiva(ctx.semilla) ^ 0x901B0);
-        let turnos = cantidad.div_ceil(MAX_CAMBIOS_TICK).clamp(1, MAX_TURNOS) as u32;
         let parts = (0..cantidad)
-            .map(|i| {
+            .map(|_| {
                 // La velocidad es fracción de pantalla (del ancho) por segundo.
                 let v = rng.entre(deriva.0, deriva.1) * ancho;
                 Particula {
@@ -92,7 +84,6 @@ impl Polvo {
                     alfa: (rng.entre(brillo.0, brillo.1) * (col.a as f64 / 255.0) * 255.0)
                         .round()
                         .clamp(0.0, 255.0) as u8,
-                    turno: i as u32 % turnos,
                     pos: None,
                 }
             })
@@ -103,7 +94,6 @@ impl Polvo {
             margen,
             color: col,
             fps,
-            turnos,
             parts,
         })
     }
@@ -114,12 +104,9 @@ impl Polvo {
     }
 
     /// Posición cuantizada (px enteros de pantalla) de la partícula en `t`.
-    /// Cada partícula se mueve solo en su turno (cada `turnos` ticks) y se
-    /// queda quieta entre medias; es función pura de `t`.
+    /// Es función pura de `t` cuantizado a la rejilla de ticks.
     fn posicion(&self, p: &Particula, t: f64) -> (i32, i32) {
-        let turnos = self.turnos as i64;
-        let m = (self.indice(t) - p.turno as i64).div_euclid(turnos) * turnos + p.turno as i64;
-        let t = m as f64 / self.fps as f64;
+        let t = self.indice(t) as f64 / self.fps as f64;
         let (dw, dh) = (
             self.ancho + 2.0 * self.margen,
             self.alto + 2.0 * self.margen,
