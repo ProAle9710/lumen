@@ -1,0 +1,91 @@
+use super::{color, num, Capa, Contexto};
+use crate::color::Color;
+use crate::escena::CapaDef;
+use crate::geom::Rect;
+
+/// Capa de prueba: un cuadrado visible en la primera mitad de cada periodo.
+pub struct Parpadeo {
+    rect: Rect,
+    periodo: f64,
+    color: Color,
+    visible: bool,
+}
+
+impl Parpadeo {
+    pub fn nueva(def: &CapaDef, ctx: &Contexto) -> Result<Parpadeo, String> {
+        let p = &def.params;
+        let x = num(p, "x", 0.5)?;
+        let y = num(p, "y", 0.5)?;
+        let lado = num(p, "lado", 8.0)?.round().max(1.0) as u32;
+        let periodo = num(p, "periodo", 1.0)?;
+        if !(periodo.is_finite() && periodo > 0.0) {
+            return Err("periodo: debe ser mayor que 0".to_string());
+        }
+        let color = color(
+            p,
+            "color",
+            Color {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255,
+            },
+        )?;
+        Ok(Parpadeo {
+            rect: Rect {
+                x: (x * ctx.ancho as f64).round() as i32,
+                y: (y * ctx.alto as f64).round() as i32,
+                w: lado,
+                h: lado,
+            },
+            periodo,
+            color,
+            visible: false,
+        })
+    }
+
+    fn visible_en(&self, t: f64) -> bool {
+        t.rem_euclid(self.periodo) < self.periodo / 2.0
+    }
+}
+
+impl Capa for Parpadeo {
+    fn proximo_cambio(&self, t: f64) -> Option<f64> {
+        let fase = t.rem_euclid(self.periodo);
+        let inicio = t - fase;
+        Some(if fase < self.periodo / 2.0 {
+            inicio + self.periodo / 2.0
+        } else {
+            inicio + self.periodo
+        })
+    }
+
+    fn actualizar(&mut self, t: f64, sucio: &mut Vec<Rect>) {
+        let ahora = self.visible_en(t);
+        if ahora != self.visible {
+            self.visible = ahora;
+            sucio.push(self.rect);
+        }
+    }
+
+    fn pintar(&self, marco: &mut tiny_skia::Pixmap, recorte: &Rect) {
+        if !self.visible {
+            return;
+        }
+        let Some(r) = self.rect.interseca(recorte) else {
+            return;
+        };
+        let Some(sr) = tiny_skia::Rect::from_xywh(r.x as f32, r.y as f32, r.w as f32, r.h as f32)
+        else {
+            return;
+        };
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(self.color.r, self.color.g, self.color.b, self.color.a);
+        paint.anti_alias = false;
+        marco.fill_rect(sr, &paint, tiny_skia::Transform::identity(), None);
+    }
+
+    fn fps(&self) -> u32 {
+        60
+    }
+}

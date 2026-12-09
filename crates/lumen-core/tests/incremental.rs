@@ -1,0 +1,92 @@
+mod comun;
+use comun::{pasos, verificar_incremental};
+use lumen_core::{Escena, Motor};
+use std::path::Path;
+use std::time::Instant;
+
+const DOS: &str = r##"
+fondo = { de = "#000", a = "#102040", angulo = 90 }
+[[capa]]
+tipo = "parpadeo"
+x = 0.2
+y = 0.3
+lado = 20
+periodo = 1.0
+color = "#ff0000"
+[[capa]]
+tipo = "parpadeo"
+x = 0.22
+y = 0.32
+lado = 17
+periodo = 0.7
+color = "#00ff0080"
+"##;
+
+fn esc(s: &str) -> Escena {
+    Escena::desde_str(s).unwrap()
+}
+
+#[test]
+fn incremental_igual_a_completo() {
+    verificar_incremental(DOS, 640, 360, &pasos(5.0, 0.1));
+}
+
+#[test]
+fn escena_quieta_duerme() {
+    let mut m = Motor::new(&esc("fondo = \"#123456\"\n"), Path::new("."), 64, 36, 10, 1);
+    assert_eq!(m.proximo_tick(0.0), None);
+    assert!(m.tick(0.0).is_empty());
+}
+
+#[test]
+fn respeta_fps_max() {
+    let e = esc("[[capa]]\ntipo = \"parpadeo\"\nperiodo = 0.01\n");
+    let mut m = Motor::new(&e, Path::new("."), 64, 36, 10, 1);
+    for k in 0..20 {
+        let t = k as f64 * 0.1;
+        m.tick(t);
+        let p = m.proximo_tick(t).unwrap();
+        assert!(p - t >= 0.1 - 1e-9, "t={t} p={p}");
+    }
+}
+
+#[test]
+fn salto_de_tiempo_un_solo_tick() {
+    let e = esc(DOS);
+    let mut m = Motor::new(&e, Path::new("."), 640, 360, 10, 1);
+    m.tick(0.0);
+    let ini = Instant::now();
+    m.tick(36000.0);
+    assert!(ini.elapsed().as_millis() < 50);
+    let r = Motor::render_completo(&e, Path::new("."), 640, 360, 1, 36000.0);
+    assert_eq!(m.marco().data(), r.data());
+}
+
+#[test]
+fn redimensionar_igual_a_nuevo() {
+    let e = esc(DOS);
+    let mut a = Motor::new(&e, Path::new("."), 1920, 1080, 10, 1);
+    a.tick(0.0);
+    a.redimensionar(1280, 720);
+    let mut b = Motor::new(&e, Path::new("."), 1280, 720, 10, 1);
+    for t in [0.0, 0.3, 1.2] {
+        a.tick(t);
+        b.tick(t);
+        assert_eq!(a.marco().data(), b.marco().data(), "t={t}");
+    }
+}
+
+#[test]
+fn capa_desconocida_se_omite() {
+    let e = esc("[[capa]]\ntipo = \"lluvia\"\n");
+    let mut m = Motor::new(&e, Path::new("."), 64, 36, 10, 1);
+    assert!(m.avisos().iter().any(|a| a.contains("lluvia")));
+    assert!(m.tick(0.0).is_empty());
+}
+
+#[test]
+fn tamano_cero_no_entra_en_panico() {
+    let mut m = Motor::new(&esc(DOS), Path::new("."), 0, 0, 10, 1);
+    m.tick(0.0);
+    assert_eq!((m.marco().width(), m.marco().height()), (1, 1));
+}
