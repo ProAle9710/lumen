@@ -12,7 +12,7 @@ pub mod capa;
 pub mod motor;
 pub use motor::Motor;
 pub mod rotador;
-pub use rotador::Rotador;
+pub use rotador::{mezclar_canal, Rotador};
 
 /// Tamaño máximo de un archivo de escena o config (1 MiB).
 pub const MAX_ARCHIVO: u64 = 1 << 20;

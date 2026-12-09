@@ -21,6 +21,7 @@ pub enum Cambio {
 pub struct Vigilante {
     watcher: RecommendedWatcher,
     carpeta: Arc<Mutex<PathBuf>>,
+    dir_cfg: Option<PathBuf>,
 }
 
 /// Clasifica rutas de eventos ya agrupados.
@@ -89,7 +90,21 @@ impl Vigilante {
         Ok(Vigilante {
             watcher,
             carpeta: carpeta_c,
+            dir_cfg: ruta_cfg.parent().map(Path::to_path_buf),
         })
+    }
+
+    /// Vuelve a registrar las vigilancias (cubre una carpeta borrada y recreada).
+    pub fn restablecer(&mut self) {
+        let Ok(carpeta) = self.carpeta.lock().map(|c| c.clone()) else {
+            return;
+        };
+        for d in std::iter::once(carpeta).chain(self.dir_cfg.clone()) {
+            let _ = self.watcher.unwatch(&d);
+            if let Err(e) = self.watcher.watch(&d, RecursiveMode::NonRecursive) {
+                eprintln!("lumen: no se vigila {}: {e}", d.display());
+            }
+        }
     }
 
     /// Deja de vigilar la carpeta anterior y vigila `nueva`.
@@ -100,7 +115,10 @@ impl Vigilante {
         if *actual == nueva {
             return;
         }
-        let _ = self.watcher.unwatch(&actual);
+        // No se deja de vigilar el directorio de la config si es el mismo.
+        if self.dir_cfg.as_deref() != Some(actual.as_path()) {
+            let _ = self.watcher.unwatch(&actual);
+        }
         if let Err(e) = self.watcher.watch(nueva, RecursiveMode::NonRecursive) {
             eprintln!("lumen: no se vigila {}: {e}", nueva.display());
         }

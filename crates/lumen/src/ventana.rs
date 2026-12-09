@@ -1,6 +1,6 @@
 use crate::control::{self, Orden};
 use crate::vigilante::{Cambio, Vigilante};
-use lumen_core::{Config, Rect, Rotador};
+use lumen_core::{mezclar_canal, Config, Rect, Rotador};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,7 +73,13 @@ struct Reuso {
 }
 
 /// `false` si el buffer no coincide con el tamaño del motor (hay que repintar entero).
-fn presentar(sup: &mut Superficie, marco: &Pixmap, rects: &[Rect], reuso: &mut Reuso) -> bool {
+fn presentar(
+    sup: &mut Superficie,
+    marco: &Pixmap,
+    fundido: Option<(&Pixmap, f32)>,
+    rects: &[Rect],
+    reuso: &mut Reuso,
+) -> bool {
     let (w, h) = (marco.width(), marco.height());
     let mut buf = match sup.buffer_mut() {
         Ok(b) => b,
@@ -109,9 +115,23 @@ fn presentar(sup: &mut Superficie, marco: &Pixmap, rects: &[Rect], reuso: &mut R
     for r in zonas.iter() {
         for fila in r.y as usize..(r.y as u32 + r.h) as usize {
             let ini = fila * w as usize + r.x as usize;
-            let (src, _) = datos[ini * 4..(ini + r.w as usize) * 4].as_chunks::<4>();
-            for (d, p) in buf[ini..ini + r.w as usize].iter_mut().zip(src) {
-                *d = a_0rgb(p);
+            let rango = ini * 4..(ini + r.w as usize) * 4;
+            let (src, _) = datos[rango.clone()].as_chunks::<4>();
+            let dst = &mut buf[ini..ini + r.w as usize];
+            match fundido {
+                // Mezcla exacta saliente·(1-a) + entrante·a al convertir.
+                Some((cong, a)) => {
+                    let (sal, _) = cong.data()[rango].as_chunks::<4>();
+                    for ((d, e), s) in dst.iter_mut().zip(src).zip(sal) {
+                        let c = |i: usize| mezclar_canal(s[i], e[i], a) as u32;
+                        *d = c(0) << 16 | c(1) << 8 | c(2);
+                    }
+                }
+                None => {
+                    for (d, p) in dst.iter_mut().zip(src) {
+                        *d = a_0rgb(p);
+                    }
+                }
             }
         }
     }
@@ -277,8 +297,12 @@ impl ApplicationHandler<Evento> for App {
             Evento::Orden(Orden::Recarga) => {
                 let t = self.tiempo();
                 if let Some(r) = self.rotador.as_mut() {
-                    r.recargar_lista(t);
-                    r.recargar_actual(t);
+                    if !r.recargar_lista(t) {
+                        r.recargar_actual(t);
+                    }
+                }
+                if let Some(v) = self.vigilante.as_mut() {
+                    v.restablecer();
                 }
                 self.volcar_avisos();
                 self.pendiente = true;
@@ -292,8 +316,7 @@ impl ApplicationHandler<Evento> for App {
             Evento::Cambio(Cambio::Carpeta(rutas)) => {
                 let t = self.tiempo();
                 if let Some(r) = self.rotador.as_mut() {
-                    r.recargar_lista(t);
-                    if r.usa_archivo(&rutas) {
+                    if !r.recargar_lista(t) && r.usa_archivo(&rutas) {
                         r.recargar_actual(t);
                     }
                 }
@@ -301,7 +324,14 @@ impl ApplicationHandler<Evento> for App {
                 self.pendiente = true;
             }
             Evento::Cambio(Cambio::Config) => {
-                let (cfg, avisos) = Config::cargar(&self.ruta_cfg);
+                let (cfg, avisos) = match Config::recargar(&self.ruta_cfg) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        // Archivo a medias o roto: se conserva la config actual.
+                        eprintln!("lumen: config no recargada, se conserva la actual: {e}");
+                        return;
+                    }
+                };
                 for a in avisos {
                     eprintln!("lumen: {a}");
                 }
@@ -351,20 +381,20 @@ impl ApplicationHandler<Evento> for App {
         let (Some(rot), Some(sup)) = (self.rotador.as_mut(), self.superficie.as_mut()) else {
             return;
         };
-        let vence = !self.pausado && rot.proximo_tick(t).is_some_and(|n| n <= t);
+        // En pausa solo se sigue animando un fundido ya empezado.
+        let anima = !self.pausado || rot.en_fundido();
+        let vence = anima && rot.proximo_tick(t).is_some_and(|n| n <= t);
         if self.pendiente || vence {
             self.pendiente = false;
             let rects = rot.tick(t);
-            if !rects.is_empty() && !presentar(sup, rot.marco(), &rects, &mut self.reuso) {
+            if !rects.is_empty()
+                && !presentar(sup, rot.marco(), rot.fundido(), &rects, &mut self.reuso)
+            {
                 rot.forzar_completo();
                 self.pendiente = true;
             }
         }
-        let siguiente = if self.pausado {
-            None
-        } else {
-            rot.proximo_tick(t)
-        };
+        let siguiente = if !anima { None } else { rot.proximo_tick(t) };
         self.volcar_avisos();
         el.set_control_flow(match siguiente {
             Some(n) => despertar(self.inicio, n),

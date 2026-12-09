@@ -8,16 +8,29 @@ use tiny_skia::Pixmap;
 /// Duración del fundido entre escenas (spec §7.4).
 pub const FUNDIDO_S: f64 = 1.5;
 
-/// Fundido en curso. Solo se guarda UN búfer: arranca como copia del último
-/// marco saliente y se acerca al marco entrante en cada tick, por recurrencia
-/// `v += (entrante - v) * k` con `k = (a - a_prev) / (1 - a_prev)`; en `a = 1`
-/// vale exactamente el marco entrante. Así no hay motor saliente vivo ni
-/// segundo búfer de mezcla.
+/// Fundido en curso. Solo se guarda el marco saliente congelado (`buf`); el
+/// entrante es el del motor actual. La mezcla exacta `sal·(1-a) + ent·a` se
+/// calcula al presentar (ver `mezclar_canal`), sin tercer búfer. `redimensionar`
+/// corta el fundido (los búferes cambian de tamaño).
 struct Fundido {
     inicio: f64,
-    previo: f64,
+    a: f32,
     ultimo: f64,
     buf: Pixmap,
+}
+
+/// Mezcla un canal: `sal·(1-a) + ent·a` redondeado.
+#[inline]
+pub fn mezclar_canal(sal: u8, ent: u8, a: f32) -> u8 {
+    (sal as f32 + (ent as f32 - sal as f32) * a).round() as u8
+}
+
+/// Escribe en `out` la mezcla de dos marcos RGBA (para tests y herramientas;
+/// `ventana.rs` mezcla al convertir a su búfer).
+pub fn mezclar_marcos(saliente: &[u8], entrante: &[u8], a: f32, out: &mut [u8]) {
+    for ((o, s), e) in out.iter_mut().zip(saliente).zip(entrante) {
+        *o = mezclar_canal(*s, *e, a);
+    }
 }
 
 pub struct Rotador {
@@ -139,18 +152,25 @@ impl Rotador {
         self.fundido = match (fundir, self.motor.take()) {
             (true, Some(m)) => {
                 let buf = match self.fundido.take() {
-                    // Fundido interrumpido: se parte de lo que se veía.
-                    Some(f) => f.buf,
+                    // Fundido interrumpido: se parte de lo que se veía, que
+                    // se mezcla sobre el propio búfer congelado.
+                    Some(mut f) => {
+                        for (d, e) in f.buf.data_mut().iter_mut().zip(m.marco().data()) {
+                            *d = mezclar_canal(*d, *e, f.a);
+                        }
+                        f.buf
+                    }
                     None => m.marco().clone(),
                 };
                 Some(Fundido {
                     inicio: t,
-                    previo: 0.0,
+                    a: 0.0,
                     ultimo: t - 1.0 / self.fps_max as f64,
                     buf,
                 })
             }
-            _ => None,
+            // Recarga sin fundido: un fundido en curso sigue (sin corte).
+            _ => self.fundido.take(),
         };
         self.negro = None;
         let mut m = Motor::new(esc, &dir, self.ancho, self.alto, 1.0, self.fps_max, semilla);
@@ -242,27 +262,30 @@ impl Rotador {
         self.completo = false;
         let a = ((t - f.inicio) / FUNDIDO_S).clamp(0.0, 1.0);
         f.ultimo = t;
+        f.a = a as f32;
         if a >= 1.0 {
             self.fundido = None; // libera el búfer congelado
-        } else {
-            let k = ((a - f.previo) / (1.0 - f.previo)) as f32;
-            f.previo = a;
-            for (d, s) in f.buf.data_mut().iter_mut().zip(motor.marco().data()) {
-                *d = (*d as f32 + (*s as f32 - *d as f32) * k).round() as u8;
-            }
         }
         vec![total]
     }
 
+    /// Marco actual. Durante un fundido es el marco ENTRANTE; el visible es
+    /// `mezclar(congelado, marco, a)` según `fundido()`.
     pub fn marco(&self) -> &Pixmap {
-        if let Some(f) = &self.fundido {
-            return &f.buf;
-        }
         match (&self.motor, &self.negro) {
             (Some(m), _) => m.marco(),
             (None, Some(n)) => n,
             (None, None) => unreachable!("sin motor siempre hay marco negro"),
         }
+    }
+
+    /// Fundido en curso: (marco saliente congelado, progreso `a` en 0..1).
+    pub fn fundido(&self) -> Option<(&Pixmap, f32)> {
+        self.fundido.as_ref().map(|f| (&f.buf, f.a))
+    }
+
+    pub fn en_fundido(&self) -> bool {
+        self.fundido.is_some()
     }
 
     /// Fundido a la siguiente escena válida de la lista.
@@ -278,8 +301,9 @@ impl Rotador {
     }
 
     /// La carpeta cambió: relee la lista. Si la escena actual sigue en ella
-    /// continúa sin interrupción; si no, se hace fundido a otra.
-    pub fn recargar_lista(&mut self, t: f64) {
+    /// continúa sin interrupción; si no, se hace fundido a otra. Devuelve
+    /// `true` si cargó una escena nueva (o pasó a negro).
+    pub fn recargar_lista(&mut self, t: f64) -> bool {
         let previa = self.ruta_actual().map(Path::to_path_buf);
         self.lista = listar(&self.carpeta, &mut self.avisos);
         self.ordenar();
@@ -289,18 +313,22 @@ impl Rotador {
                 self.carpeta.display()
             ));
             self.poner_negro();
-            return;
+            return true;
         }
         if let Some(i) = previa.and_then(|p| self.lista.iter().position(|x| *x == p)) {
             self.idx = i;
-            return;
+            return false;
         }
         let fundir = self.motor.is_some();
-        if !self.cargar_desde(0, self.lista.len(), fundir, t) && self.motor.is_none() {
+        if self.cargar_desde(0, self.lista.len(), fundir, t) {
+            return true;
+        }
+        if self.motor.is_none() {
             self.avisos
                 .push("ninguna escena válida; se muestra negro".into());
             self.poner_negro();
         }
+        self.motor.is_none()
     }
 
     /// El archivo de la escena actual cambió: recarga en el acto, sin fundido
@@ -346,6 +374,7 @@ impl Rotador {
         }
     }
 
+    /// Corta cualquier fundido en curso (los búferes cambian de tamaño).
     pub fn redimensionar(&mut self, ancho: u32, alto: u32) {
         self.ancho = ancho.max(1);
         self.alto = alto.max(1);
@@ -493,6 +522,63 @@ mod tests {
         assert!(!r.avisos().is_empty());
         r.tick(1.0);
         assert_eq!(r.marco().data(), &antes[..]);
+    }
+
+    #[test]
+    fn fundido_exacto_a_medias_con_poca_diferencia() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.toml"), "nombre=\"A\"\nfondo=\"#101010\"\n").unwrap();
+        fs::write(d.path().join("b.toml"), "nombre=\"B\"\nfondo=\"#151515\"\n").unwrap();
+        let mut c = cfg(d.path(), 1);
+        c.fps_max = 60;
+        let mut r = Rotador::new(d.path(), &c, 8, 8, 0.0, 1);
+        r.tick(0.0);
+        let mut t = 60.0;
+        while t < 60.75 {
+            r.tick(t);
+            t += 1.0 / 60.0;
+        }
+        r.tick(60.75);
+        let (cong, a) = r.fundido().unwrap();
+        assert!((a - 0.5).abs() < 1e-6);
+        let mut out = vec![0u8; cong.data().len()];
+        mezclar_marcos(cong.data(), r.marco().data(), a, &mut out);
+        // 16 -> 21, mitad = 18,5
+        assert!(out.chunks(4).all(|p| (18..=19).contains(&p[0])));
+    }
+
+    #[test]
+    fn recargar_actual_en_fundido_no_corta() {
+        let d = dos();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 1), 64, 48, 0.0, 1);
+        r.tick(0.0);
+        r.tick(60.0);
+        r.tick(60.5);
+        assert_eq!(r.escena_actual(), Some("B"));
+        fs::write(
+            d.path().join("b.toml"),
+            "nombre = \"B\"\nfondo = \"#505050\"\n",
+        )
+        .unwrap();
+        r.recargar_actual(60.6);
+        assert!(r.en_fundido());
+        r.tick(60.75);
+        assert!(r.en_fundido());
+        r.tick(61.5);
+        assert!(!r.en_fundido());
+        let esc = Escena::cargar(&d.path().join("b.toml")).unwrap();
+        let ref_ = Motor::render_completo(&esc, d.path(), 64, 48, 1.0, 1, 61.5);
+        assert_eq!(r.marco().data(), ref_.data());
+    }
+
+    #[test]
+    fn recargar_lista_informa_si_cargo() {
+        let d = dos();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 0), 8, 8, 0.0, 1);
+        assert!(!r.recargar_lista(1.0)); // la actual sigue en la lista
+        fs::remove_file(d.path().join("a.toml")).unwrap();
+        assert!(r.recargar_lista(2.0));
+        assert_eq!(r.escena_actual(), Some("B"));
     }
 
     #[test]

@@ -83,17 +83,22 @@ fn flotante(v: &toml::Value) -> Option<f64> {
 
 impl Config {
     pub fn desde_str(s: &str) -> (Config, Vec<String>) {
+        match Self::desde_str_estricto(s) {
+            Ok(r) => r,
+            Err(e) => (
+                Config::default(),
+                vec![format!(
+                    "config.toml inválido, se usan los valores por defecto: {e}"
+                )],
+            ),
+        }
+    }
+
+    /// Como `desde_str`, pero un TOML roto es `Err` en vez de valores por defecto.
+    pub fn desde_str_estricto(s: &str) -> Result<(Config, Vec<String>), String> {
         let mut cfg = Config::default();
         let mut avisos = Vec::new();
-        let tabla: toml::Table = match s.parse() {
-            Ok(t) => t,
-            Err(e) => {
-                avisos.push(format!(
-                    "config.toml inválido, se usan los valores por defecto: {e}"
-                ));
-                return (cfg, avisos);
-            }
-        };
+        let tabla: toml::Table = s.parse().map_err(|e: toml::de::Error| e.to_string())?;
         let tipo_malo = |clave: &str, esperado: &str, avisos: &mut Vec<String>| {
             avisos.push(format!(
                 "{clave}: se esperaba {esperado}, se usa el valor por defecto"
@@ -160,7 +165,20 @@ impl Config {
                 }
             }
         }
-        (cfg, avisos)
+        Ok((cfg, avisos))
+    }
+
+    /// Para recargas en caliente: archivo ausente = valores por defecto, pero
+    /// un archivo ilegible o roto (p. ej. a medio guardar) es `Err` para que
+    /// quien llama conserve la configuración actual.
+    pub fn recargar(ruta: &Path) -> Result<(Config, Vec<String>), String> {
+        if matches!(std::fs::metadata(ruta), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return Ok((Config::default(), Vec::new()));
+        }
+        let b = crate::archivo::leer_limitado(ruta, crate::MAX_ARCHIVO)?;
+        let s =
+            String::from_utf8(b).map_err(|_| format!("{} no es UTF-8 válido", ruta.display()))?;
+        Self::desde_str_estricto(&s).map_err(|e| format!("{}: {e}", ruta.display()))
     }
 
     /// Archivo ausente = valores por defecto sin error.
@@ -194,6 +212,20 @@ fn ajustar(nombre: &str, v: i64, min: i64, max: i64, avisos: &mut Vec<String>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recargar_distingue_ausente_de_rota() {
+        let d = std::env::temp_dir().join(format!("lumen-test-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let r = d.join("config.toml");
+        let _ = std::fs::remove_file(&r);
+        assert_eq!(Config::recargar(&r).unwrap().0, Config::default());
+        std::fs::write(&r, "fps_max = [").unwrap();
+        assert!(Config::recargar(&r).is_err());
+        std::fs::write(&r, "fps_max = 7").unwrap();
+        assert_eq!(Config::recargar(&r).unwrap().0.fps_max, 7);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn config_defaults() {
