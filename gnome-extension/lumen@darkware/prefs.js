@@ -61,15 +61,22 @@ function enviarSiguiente(cb) {
     });
 }
 
-const CARPETA_DEFECTO = '~/.local/share/lumen/escenas';
+// Escenas de usuario si existen; si no, las del sistema (RPM).
+const CARPETA_USUARIO = '~/.local/share/lumen/escenas';
+const CARPETA_SISTEMA = '/usr/share/lumen/escenas';
 const LIMITE_ESCENA = 256 * 1024;
 const ANTIRREBOTE_MS = 300;
 const TIPOS = {estrellas: 'Estrellas', onda: 'Onda', polvo: 'Polvo', ascii: 'ASCII', svg: 'Imagen SVG'};
 const FPS_DEFECTO = {estrellas: 4, onda: 10, polvo: 6, ascii: 10};
 
+function carpetaDefecto() {
+    const u = expandir(CARPETA_USUARIO);
+    return GLib.file_test(u, GLib.FileTest.IS_DIR) ? u : CARPETA_SISTEMA;
+}
+
 function carpetaEscenas() {
     const c = leerConfig().carpeta;
-    return expandir(typeof c === 'string' && c ? c : CARPETA_DEFECTO);
+    return expandir(typeof c === 'string' && c ? c : carpetaDefecto());
 }
 
 function listarEscenas(carpeta) {

@@ -47,11 +47,28 @@ fn home() -> Option<String> {
     h
 }
 
+/// Linux: la ruta de usuario (`~/.local/...`) si existe; si no, la de sistema (RPM).
 #[cfg(not(windows))]
 fn rutas_por_defecto(exp: &dyn Fn(&str) -> PathBuf) -> (PathBuf, PathBuf) {
+    rutas_linux(exp, &|p| p.exists())
+}
+
+#[cfg(not(windows))]
+fn rutas_linux(
+    exp: &dyn Fn(&str) -> PathBuf,
+    existe: &dyn Fn(&Path) -> bool,
+) -> (PathBuf, PathBuf) {
+    let elegir = |usuario: &str, sistema: &str| {
+        let u = exp(usuario);
+        if existe(&u) {
+            u
+        } else {
+            PathBuf::from(sistema)
+        }
+    };
     (
-        exp("~/.local/share/lumen/escenas"),
-        exp("~/.local/bin/lumen"),
+        elegir("~/.local/share/lumen/escenas", "/usr/share/lumen/escenas"),
+        elegir("~/.local/bin/lumen", "/usr/bin/lumen"),
     )
 }
 
@@ -351,17 +368,44 @@ mod tests {
         let (c, avisos) = Config::desde_str("");
         assert!(avisos.is_empty());
         assert_eq!(c, Config::default());
-        let home = std::env::var("HOME").unwrap();
-        assert_eq!(
-            c.carpeta,
-            Path::new(&home).join(".local/share/lumen/escenas")
-        );
-        assert_eq!(c.binario, Path::new(&home).join(".local/bin/lumen"));
+        // Las rutas dependen de qué exista en el HOME real: se comprueban en
+        // `rutas_linux_usuario_o_sistema` con un HOME temporal.
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var("HOME").unwrap();
+            let u = Path::new(&home).join(".local/share/lumen/escenas");
+            assert!(c.carpeta == u || c.carpeta == Path::new("/usr/share/lumen/escenas"));
+            let b = Path::new(&home).join(".local/bin/lumen");
+            assert!(c.binario == b || c.binario == Path::new("/usr/bin/lumen"));
+        }
         assert_eq!(c.fps_max, 10);
         assert_eq!(c.rotar_cada, 10);
         assert_eq!(c.orden, Orden::Alfabetico);
         assert!(!c.pausar_con_foco && c.pausar_maximizada && c.pausar_ahorro);
         assert_eq!(c.escala, 1.0);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rutas_linux_usuario_o_sistema() {
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path().to_str().unwrap().to_string();
+        let exp = |s: &str| expandir_con(s, Some(&h)).unwrap();
+        let sistema = (
+            PathBuf::from("/usr/share/lumen/escenas"),
+            PathBuf::from("/usr/bin/lumen"),
+        );
+        assert_eq!(rutas_linux(&exp, &|p| p.exists()), sistema);
+        std::fs::create_dir_all(t.path().join(".local/share/lumen/escenas")).unwrap();
+        std::fs::create_dir_all(t.path().join(".local/bin")).unwrap();
+        std::fs::write(t.path().join(".local/bin/lumen"), "").unwrap();
+        assert_eq!(
+            rutas_linux(&exp, &|p| p.exists()),
+            (
+                t.path().join(".local/share/lumen/escenas"),
+                t.path().join(".local/bin/lumen")
+            )
+        );
     }
 
     #[test]

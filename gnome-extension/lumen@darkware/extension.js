@@ -60,6 +60,12 @@ function tamanoPrincipal() {
     return `${Math.round(g.width * e)}x${Math.round(g.height * e)}`;
 }
 
+// ~/.local/bin/lumen si existe; si no, el del sistema (RPM).
+function binarioDefecto() {
+    const u = expandir('~/.local/bin/lumen');
+    return GLib.file_test(u, GLib.FileTest.EXISTS) ? u : '/usr/bin/lumen';
+}
+
 function leerConfig() {
     let c = {};
     try {
@@ -69,7 +75,7 @@ function leerConfig() {
     }
     const bool = (v, d) => typeof v === 'boolean' ? v : d;
     return {
-        binario: expandir(typeof c.binario === 'string' && c.binario ? c.binario : '~/.local/bin/lumen'),
+        binario: expandir(typeof c.binario === 'string' && c.binario ? c.binario : binarioDefecto()),
         pausarConFoco: bool(c.pausar_con_foco, false),
         pausarMaximizada: bool(c.pausar_maximizada, true),
         pausarAhorro: bool(c.pausar_ahorro, true),

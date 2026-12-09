@@ -61,8 +61,36 @@ jobs:
           name: Lumen-msi
           path: Lumen-*.msi
 
+  rpm:
+    runs-on: ubuntu-latest
+    container: fedora:43
+    permissions:
+      contents: read
+    steps:
+      - name: Dependencias
+        run: dnf install -y rpm-build cargo rust gcc git tar gzip desktop-file-utils
+
+      - uses: actions/checkout@v4
+
+      - name: Construir RPM
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+            V="${V%%-*}"
+          else
+            V="0.0.$(( GITHUB_RUN_NUMBER % 65535 ))"
+          fi
+          packaging/fedora/build-rpm.sh "$V"
+        shell: bash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-rpm
+          path: target/rpm/lumen-*.rpm
+
   release:
-    needs: build
+    needs: [build, rpm]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -71,6 +99,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Lumen-msi
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Lumen-rpm
 
       - name: Publicar release
         shell: bash
@@ -84,4 +116,4 @@ jobs:
           Prerelease sin firmar: Windows SmartScreen avisará (Más información → Ejecutar de todas formas). Registro en %LOCALAPPDATA%\Lumen\lumen.log. Opciones en el icono de la bandeja.
           NOTAS
           sed -i 's/^ *//' notas.md
-          gh release create "$TAG" Lumen-*.msi --title "Lumen $TAG" --notes-file notas.md --generate-notes $PRE --repo "$GITHUB_REPOSITORY"
+          gh release create "$TAG" Lumen-*.msi lumen-*.rpm --title "Lumen $TAG" --notes-file notas.md --generate-notes $PRE --repo "$GITHUB_REPOSITORY"
