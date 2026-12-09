@@ -26,8 +26,9 @@ struct App {
     pausado: bool,
     /// Hay que ejecutar un tick ya (primer cuadro, resize, redibujo, `sigue`).
     pendiente: bool,
-    /// Regiones presentadas en el cuadro anterior (para buffers de edad 2).
-    previo: Vec<Rect>,
+    reuso: Reuso,
+    /// Error fatal de arranque; `ejecutar` lo devuelve tras salir del bucle.
+    error: Option<String>,
 }
 
 /// Primera escena `*.toml` de `carpeta` por orden alfabético.
@@ -79,23 +80,42 @@ fn rect_softbuffer(r: &Rect) -> Option<softbuffer::Rect> {
     })
 }
 
-fn presentar(sup: &mut Superficie, motor: &Motor, rects: &[Rect], previo: &mut Vec<Rect>) {
+/// Vectores reutilizados entre cuadros.
+#[derive(Default)]
+struct Reuso {
+    /// Regiones presentadas en el cuadro anterior (para buffers de edad 2).
+    previo: Vec<Rect>,
+    zonas: Vec<Rect>,
+    dano: Vec<softbuffer::Rect>,
+}
+
+/// `false` si el buffer no coincide con el tamaño del motor (hay que repintar entero).
+fn presentar(sup: &mut Superficie, motor: &Motor, rects: &[Rect], reuso: &mut Reuso) -> bool {
     let marco = motor.marco();
     let (w, h) = (marco.width(), marco.height());
     let mut buf = match sup.buffer_mut() {
         Ok(b) => b,
-        Err(e) => return eprintln!("lumen: no se pudo obtener el buffer: {e}"),
+        Err(e) => {
+            eprintln!("lumen: no se pudo obtener el buffer: {e}");
+            return true;
+        }
     };
     if buf.len() != (w * h) as usize {
-        return; // el tamaño del buffer aún no coincide con el del motor
+        return false; // el tamaño del buffer aún no coincide con el del motor
     }
     // El contenido del buffer puede ser de cuadros anteriores: según su edad hay
     // que repintar también lo sucio de cuadros previos, o todo si se desconoce.
-    let mut zonas: Vec<Rect> = match buf.age() {
-        1 => rects.to_vec(),
-        2 => rects.iter().chain(previo.iter()).copied().collect(),
-        _ => vec![motor.rect_total()],
-    };
+    let Reuso {
+        previo,
+        zonas,
+        dano,
+    } = reuso;
+    zonas.clear();
+    match buf.age() {
+        1 => zonas.extend_from_slice(rects),
+        2 => zonas.extend(rects.iter().chain(previo.iter()).copied()),
+        _ => zonas.push(motor.rect_total()),
+    }
     zonas.retain_mut(|r| match r.recortar(w, h) {
         Some(c) => {
             *r = c;
@@ -104,7 +124,7 @@ fn presentar(sup: &mut Superficie, motor: &Motor, rects: &[Rect], previo: &mut V
         None => false,
     });
     let datos = marco.data();
-    for r in &zonas {
+    for r in zonas.iter() {
         for fila in r.y as usize..(r.y as u32 + r.h) as usize {
             let ini = fila * w as usize + r.x as usize;
             let (src, _) = datos[ini * 4..(ini + r.w as usize) * 4].as_chunks::<4>();
@@ -113,14 +133,43 @@ fn presentar(sup: &mut Superficie, motor: &Motor, rects: &[Rect], previo: &mut V
             }
         }
     }
-    let dano: Vec<softbuffer::Rect> = zonas.iter().filter_map(rect_softbuffer).collect();
-    if let Err(e) = buf.present_with_damage(&dano) {
+    dano.clear();
+    dano.extend(zonas.iter().filter_map(rect_softbuffer));
+    if let Err(e) = buf.present_with_damage(dano) {
         eprintln!("lumen: no se pudo presentar: {e}");
     }
-    *previo = rects.to_vec();
+    previo.clear();
+    previo.extend_from_slice(rects);
+    true
+}
+
+/// Instante de despertar para el tiempo `n` del motor; `Wait` si no es representable.
+fn despertar(inicio: Instant, n: f64) -> ControlFlow {
+    Duration::try_from_secs_f64(n.max(0.0))
+        .ok()
+        .filter(|_| n.is_finite())
+        .and_then(|d| inicio.checked_add(d))
+        .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
 }
 
 impl App {
+    fn redimensionar(&mut self, tam: PhysicalSize<u32>) {
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(tam.width), NonZeroU32::new(tam.height)) else {
+            return;
+        };
+        let (Some(motor), Some(sup)) = (self.motor.as_mut(), self.superficie.as_mut()) else {
+            return;
+        };
+        let tot = motor.rect_total();
+        if (tot.w, tot.h) != (tam.width, tam.height) {
+            motor.redimensionar(tam.width, tam.height);
+            let _ = sup.resize(nw, nh);
+            self.reuso.previo.clear();
+        }
+        motor.forzar_completo();
+        self.pendiente = true;
+    }
+
     fn tiempo(&self) -> f64 {
         self.inicio.elapsed().as_secs_f64()
     }
@@ -153,7 +202,7 @@ impl ApplicationHandler<Evento> for App {
         let ventana = match el.create_window(attrs) {
             Ok(v) => Arc::new(v),
             Err(e) => {
-                eprintln!("lumen: no se pudo crear la ventana: {e}");
+                self.error = Some(format!("no se pudo crear la ventana: {e}"));
                 el.exit();
                 return;
             }
@@ -161,7 +210,7 @@ impl ApplicationHandler<Evento> for App {
         let contexto = match softbuffer::Context::new(ventana.clone()) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("lumen: softbuffer: {e}");
+                self.error = Some(format!("softbuffer: {e}"));
                 el.exit();
                 return;
             }
@@ -169,7 +218,7 @@ impl ApplicationHandler<Evento> for App {
         let mut sup = match softbuffer::Surface::new(&contexto, ventana.clone()) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("lumen: softbuffer: {e}");
+                self.error = Some(format!("softbuffer: {e}"));
                 el.exit();
                 return;
             }
@@ -202,22 +251,12 @@ impl ApplicationHandler<Evento> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::Resized(PhysicalSize { width, height }) => {
-                let (Some(nw), Some(nh)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
-                    return;
-                };
-                let (Some(motor), Some(sup)) = (self.motor.as_mut(), self.superficie.as_mut())
-                else {
-                    return;
-                };
-                let tot = motor.rect_total();
-                if (tot.w, tot.h) != (width, height) {
-                    motor.redimensionar(width, height);
-                    let _ = sup.resize(nw, nh);
-                    self.previo.clear();
+            WindowEvent::Resized(tam) => self.redimensionar(tam),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(v) = &self.ventana {
+                    let tam = v.inner_size();
+                    self.redimensionar(tam);
                 }
-                motor.forzar_completo();
-                self.pendiente = true;
             }
             WindowEvent::RedrawRequested => {
                 if let Some(m) = self.motor.as_mut() {
@@ -238,8 +277,9 @@ impl ApplicationHandler<Evento> for App {
         if self.pendiente || vence {
             self.pendiente = false;
             let rects = motor.tick(t);
-            if !rects.is_empty() {
-                presentar(sup, motor, &rects, &mut self.previo);
+            if !rects.is_empty() && !presentar(sup, motor, &rects, &mut self.reuso) {
+                motor.forzar_completo();
+                self.pendiente = true;
             }
         }
         let siguiente = if self.pausado {
@@ -248,7 +288,7 @@ impl ApplicationHandler<Evento> for App {
             motor.proximo_tick(t)
         };
         el.set_control_flow(match siguiente {
-            Some(n) => ControlFlow::WaitUntil(self.inicio + Duration::from_secs_f64(n.max(0.0))),
+            Some(n) => despertar(self.inicio, n),
             None => ControlFlow::Wait,
         });
     }
@@ -273,6 +313,7 @@ pub fn ejecutar() -> Result<(), String> {
             let p = proxy.clone();
             match control::escuchar(&ruta, move |o| p.send_event(Evento::Orden(o)).is_ok()) {
                 Ok(g) => Some(g),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(e.to_string()),
                 Err(e) => {
                     eprintln!("lumen: no se pudo abrir {}: {e}", ruta.display());
                     None
@@ -304,8 +345,25 @@ pub fn ejecutar() -> Result<(), String> {
         motor: None,
         pausado: false,
         pendiente: false,
-        previo: Vec::new(),
+        reuso: Reuso::default(),
+        error: None,
     };
     el.run_app(&mut app)
-        .map_err(|e| format!("error en el bucle de eventos: {e}"))
+        .map_err(|e| format!("error en el bucle de eventos: {e}"))?;
+    app.error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn despertar_tolera_tiempos_absurdos() {
+        let ini = Instant::now();
+        assert!(matches!(despertar(ini, 1.5), ControlFlow::WaitUntil(_)));
+        assert!(matches!(despertar(ini, -3.0), ControlFlow::WaitUntil(_)));
+        for malo in [f64::NAN, f64::INFINITY, 1e300] {
+            assert!(matches!(despertar(ini, malo), ControlFlow::Wait));
+        }
+    }
 }
