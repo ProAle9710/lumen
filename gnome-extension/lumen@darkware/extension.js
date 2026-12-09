@@ -499,6 +499,8 @@ export default class LumenExtension extends Extension {
             this._startupId = Main.layoutManager.connect('startup-complete', () => {
                 Main.layoutManager.disconnect(this._startupId);
                 this._startupId = 0;
+                // Los fondos pueden haberse creado antes de instalar el override: rehacerlos.
+                this._recargarFondos();
                 this._motor.iniciar();
             });
         } else {
