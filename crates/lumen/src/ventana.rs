@@ -242,6 +242,10 @@ impl ApplicationHandler<Evento> for App {
                 return;
             }
         };
+        // Región de entrada vacía: aunque la ventana llegara a verse, los clics la atraviesan.
+        if let Err(e) = ventana.set_cursor_hittest(false) {
+            eprintln!("lumen: no se pudo desactivar la entrada de la ventana: {e}");
+        }
         let contexto = match softbuffer::Context::new(ventana.clone()) {
             Ok(c) => c,
             Err(e) => {

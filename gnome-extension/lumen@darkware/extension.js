@@ -10,6 +10,7 @@ import Shell from 'gi://Shell';
 
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Background from 'resource:///org/gnome/shell/ui/background.js';
+import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
@@ -539,6 +540,7 @@ export default class LumenExtension extends Extension {
         this._ventanas = new Map(); // Meta.Window -> ids de señales
         this._wmSenales = [];
         this._startupId = 0;
+        this._seguridadIds = new Set();
 
         // Lista sin filtrar: el override de get_window_actors oculta el motor al resto del shell,
         // pero la extensión necesita su actor para clonarlo.
@@ -550,6 +552,7 @@ export default class LumenExtension extends Extension {
         this._wmSenales.push([global.window_manager,
             global.window_manager.connect_after('map', (_wm, actor) => this._alMapear(actor))]);
         for (const a of this._todosActores()) this._gestionar(a.meta_window);
+        this._asegurarMinimizada('enable');
 
         this._motor = new Motor(this._config.binario, tamanoPrincipal());
         this._pausa = new Pausa(this._config, this._motor);
@@ -569,10 +572,13 @@ export default class LumenExtension extends Extension {
                 // Los fondos pueden haberse creado antes de instalar el override: rehacerlos.
                 this._recargarFondos();
                 this._motor.iniciar();
+                this._asegurarMinimizada('startup-complete');
+                this._programarRevision('startup-complete +2 s');
             });
         } else {
             this._recargarFondos();
             this._motor.iniciar();
+            this._programarRevision('enable +2 s');
         }
     }
 
@@ -583,6 +589,10 @@ export default class LumenExtension extends Extension {
             try { f(); } catch (e) { console.warn(`Lumen: error en disable (${nombre}): ${e.message}`); }
         };
         try {
+            paso('revisión', () => {
+                for (const id of this._seguridadIds ?? []) GLib.source_remove(id);
+                this._seguridadIds?.clear();
+            });
             paso('startup', () => {
                 if (this._startupId) Main.layoutManager.disconnect(this._startupId);
                 this._startupId = 0;
@@ -692,7 +702,32 @@ export default class LumenExtension extends Extension {
     _alMapear(actor) {
         const w = actor.meta_window;
         if (w) this._gestionar(w);
+        this._asegurarMinimizada('map');
         if (esRenderer(w)) for (const c of this._capas) c.intentar();
+    }
+
+    // Red de seguridad: si alguna ventana del motor no está minimizada (p. ej. tras iniciar
+    // sesión), la minimiza y deja constancia en el log.
+    _asegurarMinimizada(momento) {
+        try {
+            for (const a of this._todosActores?.() ?? []) {
+                const w = a.meta_window;
+                if (!esRenderer(w) || w.minimized) continue;
+                console.warn(`Lumen: la ventana del motor no estaba minimizada (${momento}); minimizada`);
+                w.minimize();
+            }
+        } catch (e) {
+            console.warn(`Lumen: error al revisar la ventana del motor (${momento}): ${e.message}`);
+        }
+    }
+
+    _programarRevision(momento) {
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2000, () => {
+            this._seguridadIds?.delete(id);
+            if (this._activa) this._asegurarMinimizada(momento);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._seguridadIds.add(id);
     }
 
     _gestionar(w) {
@@ -728,6 +763,26 @@ export default class LumenExtension extends Extension {
                     actor.connect('destroy', () => self._capas?.delete(capa));
                 }
                 return actor;
+            };
+        });
+        // Menú de fondo (clic derecho): primera entrada «Siguiente fondo animado», solo en el
+        // monitor activo. Los fondos se rehacen en enable/disable para que lo apliquen/quiten.
+        inj.overrideMethod(Layout.LayoutManager.prototype, '_addBackgroundMenu', orig => {
+            return function (bgManager) {
+                orig.call(this, bgManager);
+                try {
+                    const actor = bgManager.backgroundActor;
+                    const menu = actor?._backgroundMenu;
+                    if (!menu || menu._lumenItem || !self._monitorActivo(bgManager._monitorIndex ?? actor.monitor))
+                        return;
+                    const item = new PopupMenu.PopupMenuItem('Siguiente fondo animado');
+                    item.connect('activate', () => self._motor?.siguienteEscena());
+                    menu.addMenuItem(item, 0);
+                    menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem(), 1);
+                    menu._lumenItem = item;
+                } catch (e) {
+                    console.warn(`Lumen: no se pudo añadir el item al menú de fondo: ${e.message}`);
+                }
             };
         });
         // La ventana del motor se oculta en Alt-Tab, vista general, dock y lista de apps
