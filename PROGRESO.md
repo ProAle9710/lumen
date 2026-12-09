@@ -7,7 +7,7 @@ Modo: delegación (implementador → verificador → revisor; auditor al cerrar 
 |---|---|---|
 | A: motor base | 1, 2, 3 | hecho (pendiente auditoría) |
 | B: ventana, extensión, puerta de riesgo | 4, 5, 6 | hecho (pendiente auditoría) |
-| C: capas, rotación, escenas, opciones | 7, 8, 9 | pendiente |
+| C: capas, rotación, escenas, opciones | 7, 8, 9 | hecho (pendiente prueba en vivo y auditoría) |
 | D: instalación y medición final | 10 | pendiente |
 
 ## Registro
@@ -36,3 +36,4 @@ Modo: delegación (implementador → verificador → revisor; auditor al cerrar 
 - 2026-12-09: extensión b16215a (sin ocultación, pausa solo si no se ve, session-modes, FileMonitor de config) copiada a ~/.local; el código JS nuevo se carga en el próximo inicio de sesión. Pendiente prueba en vivo de esos puntos.
 - 2026-12-09: Task 7 hecha (62b26f9 + 7571db3). Se quitó el escalonado (el polvo saltaba cada ~1,2 s) subiendo el tope a 256 zonas por tick. 1920×1080: estrellas 0,15% de pantalla sucia por tick y 0,23 ms/tick; onda 5,0% y 0,80 ms; polvo 2,4% y 0,58 ms. Semilla aleatoria fija por arranque (redimensionar conserva el cielo). En curso: revisión de Task 7 y Task 8 (rotador, vigilante, `--monitor WxH` / orden `tamano`).
 - 2026-12-09: Task 7: correcciones de revisión (8a209e3): lectura limitada `leer_limitado`, rutas SVG sin `..` ni absolutas, SVG sin filtros, ≤ 10k nodos y ≤ 64 grupos aislados, sprites reutilizados, rejilla en polvo, onda exacta por sprite de banda. Task 8 hecha (875471a): rotador con fundido de búfer único, vigilante notify, `--monitor WxH` / `tamano WxH`. RSS 39,3 MB en reposo y 47,5 MB durante el fundido de 1,5 s (aceptado; el objetivo de 40 MB era orientativo). En curso: revisión de Task 8 y Task 9 (escenas, prefs, tamaño de monitor en la extensión).
+- 2026-12-09: Task 8 corregida (c491bfd: fundido exacto mezclado al presentar, config rota no se aplica, recarga sin cortes, `siguiente` en pausa). Task 9 hecha (8fc6252: escenas, prefs.js, `--monitor` y `tamano`). 71 tests en verde. Desplegado en ~/.local: binario, extensión con prefs, escenas en ~/.local/share/lumen/escenas; config apuntando ahí con rotar_cada = 10. Falta: que el usuario reinicie sesión para la prueba en vivo; luego el auditor del bloque C y Task 10 (install.sh y medición final). Pendiente menor: `_orden` comparte cancellable y timeout entre `tamano` y `pausa` en extension.js.
