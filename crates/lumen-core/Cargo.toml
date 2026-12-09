@@ -7,3 +7,4 @@ edition.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 tiny-skia = "0.12"
+resvg = { version = "0.51", default-features = false }

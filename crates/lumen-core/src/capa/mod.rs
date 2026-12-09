@@ -1,4 +1,8 @@
+pub mod estrellas;
+pub mod onda;
 pub mod parpadeo;
+pub mod polvo;
+pub mod svg;
 
 use crate::color::Color;
 use crate::escena::CapaDef;
@@ -46,7 +50,7 @@ pub const MAX_CANTIDAD: i64 = 5000;
 pub fn construir_capa(
     def: &CapaDef,
     ctx: &Contexto,
-    _dir: &Path,
+    dir: &Path,
     avisos: &mut Vec<String>,
 ) -> Result<Box<dyn Capa>, String> {
     let mut locales = Vec::new();
@@ -54,6 +58,13 @@ pub fn construir_capa(
         "parpadeo" => {
             parpadeo::Parpadeo::nueva(def, ctx, &mut locales).map(|c| Box::new(c) as Box<dyn Capa>)
         }
+        "estrellas" => estrellas::Estrellas::nueva(def, ctx, &mut locales)
+            .map(|c| Box::new(c) as Box<dyn Capa>),
+        "onda" => onda::Onda::nueva(def, ctx, &mut locales).map(|c| Box::new(c) as Box<dyn Capa>),
+        "polvo" => {
+            polvo::Polvo::nueva(def, ctx, &mut locales).map(|c| Box::new(c) as Box<dyn Capa>)
+        }
+        "svg" => svg::Svg::nueva(def, ctx, dir, &mut locales).map(|c| Box::new(c) as Box<dyn Capa>),
         otro => Err(format!("tipo de capa desconocido: \"{otro}\"")),
     };
     avisos.extend(
@@ -62,6 +73,113 @@ pub fn construir_capa(
             .map(|a| format!("capa \"{}\": {a}", def.tipo)),
     );
     r
+}
+
+/// Generador pseudoaleatorio determinista (splitmix64).
+pub(crate) struct Rng(u64);
+
+impl Rng {
+    pub(crate) fn new(semilla: u64) -> Rng {
+        Rng(semilla)
+    }
+
+    pub(crate) fn sig(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniforme en [0, 1).
+    pub(crate) fn f64(&mut self) -> f64 {
+        (self.sig() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Uniforme en [a, b].
+    pub(crate) fn entre(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.f64()
+    }
+}
+
+/// Semilla efectiva: la pedida si no es 0; si no, una aleatoria (hora actual).
+pub(crate) fn semilla_efectiva(pedida: u64) -> u64 {
+    if pedida != 0 {
+        return pedida;
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x1234_5678)
+        | 1
+}
+
+/// Como `num`, pero ajusta a [min, max] y avisa si se sale.
+pub fn num_rango(
+    p: &toml::Table,
+    clave: &str,
+    defecto: f64,
+    min: f64,
+    max: f64,
+    avisos: &mut Vec<String>,
+) -> f64 {
+    let v = num(p, clave, defecto, avisos);
+    let aj = v.clamp(min, max);
+    if aj != v {
+        avisos.push(format!(
+            "{clave} = {v} fuera de rango ({min}–{max}), se usa {aj}"
+        ));
+    }
+    aj
+}
+
+/// Rect entero que contiene el círculo (cx, cy, r) con `margen` px de holgura
+/// (cubre el borde antialias).
+pub(crate) fn rect_circulo(cx: f32, cy: f32, r: f32, margen: f32) -> Rect {
+    let x0 = (cx - r - margen).floor();
+    let y0 = (cy - r - margen).floor();
+    let x1 = (cx + r + margen).ceil();
+    let y1 = (cy + r + margen).ceil();
+    Rect {
+        x: x0 as i32,
+        y: y0 as i32,
+        w: (x1 - x0).max(0.0) as u32,
+        h: (y1 - y0).max(0.0) as u32,
+    }
+}
+
+/// Pinta un círculo con antialias. Se rasteriza en un sprite que lo contiene
+/// entero (sin depender del recorte) y se compone con un desplazamiento
+/// entero: tiny-skia recorta las curvas en el borde del pixmap y eso cambiaría
+/// algún píxel del borde respecto al render completo.
+pub(crate) fn pintar_circulo(
+    lienzo: &mut tiny_skia::Pixmap,
+    recorte: &Rect,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    rgba: [u8; 4],
+) {
+    let caja = rect_circulo(cx, cy, r, 1.0);
+    let Some(mut sprite) = tiny_skia::Pixmap::new(caja.w, caja.h) else {
+        return;
+    };
+    let Some(path) = tiny_skia::PathBuilder::from_circle(cx, cy, r) else {
+        return;
+    };
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+    paint.anti_alias = true;
+    let t = tiny_skia::Transform::from_translate(-caja.x as f32, -caja.y as f32);
+    sprite.fill_path(&path, &paint, tiny_skia::FillRule::Winding, t, None);
+    lienzo.draw_pixmap(
+        caja.x - recorte.x,
+        caja.y - recorte.y,
+        sprite.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
 }
 
 /// Lee un número (entero o flotante). Si falta, usa `defecto` sin avisar; si
