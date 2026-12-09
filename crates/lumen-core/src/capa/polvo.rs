@@ -8,6 +8,8 @@ use crate::geom::Rect;
 
 /// Holgura del rect sucio de cada partícula (borde antialias).
 const MARGEN: f32 = 2.0;
+/// Lado de las celdas de la rejilla espacial (px).
+const CELDA: i32 = 64;
 
 struct Particula {
     /// Posición inicial en el dominio envolvente (px).
@@ -31,6 +33,10 @@ pub struct Polvo {
     color: Color,
     fps: u32,
     parts: Vec<Particula>,
+    /// Rejilla gruesa con los índices de las partículas por celda (se rehace en cada `actualizar`).
+    rejilla: Vec<Vec<u32>>,
+    cols: i32,
+    filas: i32,
 }
 
 impl Polvo {
@@ -66,6 +72,8 @@ impl Polvo {
         let direccion = num_rango(p, "direccion", 200.0, -3600.0, 3600.0, avisos);
         let fps = entero_rango(p, "fps", 6, 1, 60, avisos) as u32;
 
+        let cols = (ctx.ancho as i32 + CELDA - 1) / CELDA;
+        let filas = (ctx.alto as i32 + CELDA - 1) / CELDA;
         let (ancho, alto) = (ctx.ancho as f64, ctx.alto as f64);
         let margen = (tamano.1 * ctx.escala_px as f64).ceil() + MARGEN as f64 + 1.0;
         let (dw, dh) = (ancho + 2.0 * margen, alto + 2.0 * margen);
@@ -95,7 +103,20 @@ impl Polvo {
             color: col,
             fps,
             parts,
+            rejilla: vec![Vec::new(); (cols * filas) as usize],
+            cols,
+            filas,
         })
+    }
+
+    fn celdas(&self, r: &Rect) -> (i32, i32, i32, i32) {
+        let c = |v: i32, n: i32| (v.div_euclid(CELDA)).clamp(0, n - 1);
+        (
+            c(r.x, self.cols),
+            c(r.x.saturating_add(r.w as i32), self.cols),
+            c(r.y, self.filas),
+            c(r.y.saturating_add(r.h as i32), self.filas),
+        )
     }
 
     /// Índice del tick de la rejilla (múltiplos de 1/fps) vigente en `t`.
@@ -144,10 +165,34 @@ impl Capa for Polvo {
             p.pos = Some(nueva);
         }
         self.parts = partes;
+        for c in &mut self.rejilla {
+            c.clear();
+        }
+        for (i, p) in self.parts.iter().enumerate() {
+            let Some((x, y)) = p.pos else { continue };
+            let r = rect_circulo(x as f32, y as f32, p.r, MARGEN);
+            let (x0, x1, y0, y1) = self.celdas(&r);
+            for fy in y0..=y1 {
+                for fx in x0..=x1 {
+                    self.rejilla[(fy * self.cols + fx) as usize].push(i as u32);
+                }
+            }
+        }
     }
 
     fn pintar(&self, lienzo: &mut tiny_skia::Pixmap, recorte: &Rect) {
-        for p in &self.parts {
+        let (x0, x1, y0, y1) = self.celdas(recorte);
+        let mut cand: Vec<u32> = Vec::new();
+        for fy in y0..=y1 {
+            for fx in x0..=x1 {
+                cand.extend_from_slice(&self.rejilla[(fy * self.cols + fx) as usize]);
+            }
+        }
+        // Orden por índice: el mezclado es el mismo sea cual sea el recorte.
+        cand.sort_unstable();
+        cand.dedup();
+        for i in cand {
+            let p = &self.parts[i as usize];
             let Some((x, y)) = p.pos else { continue };
             let (cx, cy) = (x as f32, y as f32);
             if p.alfa == 0

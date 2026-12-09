@@ -43,6 +43,8 @@ pub struct Onda {
     /// Trazos de la última `actualizar` (coordenadas de pantalla).
     caminos: Vec<tiny_skia::Path>,
     t: Option<f64>,
+    /// Banda rasterizada en la última `actualizar`.
+    sprite: Option<tiny_skia::Pixmap>,
 }
 
 fn lineas_defecto() -> Vec<(Color, f64)> {
@@ -152,11 +154,12 @@ impl Onda {
         let banda = Rect {
             x: 0,
             y: y0.clamp(-1e9, 1e9) as i32,
-            w: ctx.ancho,
+            w: ctx.ancho.max(1),
             h: (y1 - y0).clamp(0.0, 1e9) as u32,
         };
+        let ancho = ctx.ancho.max(1);
         Ok(Onda {
-            ancho: ctx.ancho,
+            ancho,
             y: centro,
             amplitud: amp_px,
             velocidad,
@@ -166,7 +169,37 @@ impl Onda {
             banda,
             caminos: Vec::new(),
             t: None,
+            sprite: tiny_skia::Pixmap::new(ancho.max(1), banda.h.max(1)),
         })
+    }
+
+    /// Rasteriza las líneas en el sprite de la banda. Lo dibujado depende del
+    /// `t` exacto con el que se llame a `actualizar` (el motor lo programa en
+    /// la rejilla de ticks); el sprite se rehace en cada actualización.
+    fn rasterizar(&mut self) {
+        let Some(sprite) = self.sprite.as_mut() else {
+            return;
+        };
+        sprite.fill(tiny_skia::Color::TRANSPARENT);
+        let tr = tiny_skia::Transform::from_translate(-self.banda.x as f32, -self.banda.y as f32);
+        for (l, camino) in self.lineas.iter().zip(&self.caminos) {
+            let alfa = l.color.a as f64 / 255.0;
+            for (ancho, opacidad) in [(l.grosor * 4.0, self.brillo_halo * alfa), (l.grosor, alfa)] {
+                let a = (opacidad * 255.0).round().clamp(0.0, 255.0) as u8;
+                if a == 0 {
+                    continue;
+                }
+                let mut paint = tiny_skia::Paint::default();
+                paint.set_color_rgba8(l.color.r, l.color.g, l.color.b, a);
+                paint.anti_alias = true;
+                let stroke = tiny_skia::Stroke {
+                    width: ancho,
+                    line_join: tiny_skia::LineJoin::Round,
+                    ..Default::default()
+                };
+                sprite.stroke_path(camino, &paint, &stroke, tr, None);
+            }
+        }
     }
 
     fn construir_caminos(&mut self, t: f64) {
@@ -218,33 +251,26 @@ impl Capa for Onda {
         self.t = Some(t);
         if primera || self.velocidad != 0.0 {
             self.construir_caminos(t);
+            self.rasterizar();
             sucio.push(self.banda);
         }
     }
 
     fn pintar(&self, lienzo: &mut tiny_skia::Pixmap, recorte: &Rect) {
+        let Some(sprite) = &self.sprite else { return };
         if self.banda.interseca(recorte).is_none() {
             return;
         }
-        let tr = tiny_skia::Transform::from_translate(-recorte.x as f32, -recorte.y as f32);
-        for (l, camino) in self.lineas.iter().zip(&self.caminos) {
-            let alfa = l.color.a as f64 / 255.0;
-            for (ancho, opacidad) in [(l.grosor * 4.0, self.brillo_halo * alfa), (l.grosor, alfa)] {
-                let a = (opacidad * 255.0).round().clamp(0.0, 255.0) as u8;
-                if a == 0 {
-                    continue;
-                }
-                let mut paint = tiny_skia::Paint::default();
-                paint.set_color_rgba8(l.color.r, l.color.g, l.color.b, a);
-                paint.anti_alias = true;
-                let stroke = tiny_skia::Stroke {
-                    width: ancho,
-                    line_join: tiny_skia::LineJoin::Round,
-                    ..Default::default()
-                };
-                lienzo.stroke_path(camino, &paint, &stroke, tr, None);
-            }
-        }
+        // Se compone el sprite de la banda entera con desplazamiento entero:
+        // el resultado no depende de la forma del recorte.
+        lienzo.draw_pixmap(
+            self.banda.x - recorte.x,
+            self.banda.y - recorte.y,
+            sprite.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            tiny_skia::Transform::identity(),
+            None,
+        );
     }
 
     fn fps(&self) -> u32 {

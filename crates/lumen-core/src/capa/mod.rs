@@ -161,25 +161,37 @@ pub(crate) fn pintar_circulo(
     rgba: [u8; 4],
 ) {
     let caja = rect_circulo(cx, cy, r, 1.0);
-    let Some(mut sprite) = tiny_skia::Pixmap::new(caja.w, caja.h) else {
+    let Some(size) = tiny_skia::IntSize::from_wh(caja.w, caja.h) else {
         return;
     };
     let Some(path) = tiny_skia::PathBuilder::from_circle(cx, cy, r) else {
         return;
     };
-    let mut paint = tiny_skia::Paint::default();
-    paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
-    paint.anti_alias = true;
-    let t = tiny_skia::Transform::from_translate(-caja.x as f32, -caja.y as f32);
-    sprite.fill_path(&path, &paint, tiny_skia::FillRule::Winding, t, None);
-    lienzo.draw_pixmap(
-        caja.x - recorte.x,
-        caja.y - recorte.y,
-        sprite.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        tiny_skia::Transform::identity(),
-        None,
-    );
+    // Buffer reutilizado entre llamadas: se pone a cero solo el área necesaria.
+    let mut buf = SPRITE.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    buf.clear();
+    buf.resize(caja.w as usize * caja.h as usize * 4, 0);
+    if let Some(mut sprite) = tiny_skia::Pixmap::from_vec(buf, size) {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+        paint.anti_alias = true;
+        let t = tiny_skia::Transform::from_translate(-caja.x as f32, -caja.y as f32);
+        sprite.fill_path(&path, &paint, tiny_skia::FillRule::Winding, t, None);
+        lienzo.draw_pixmap(
+            caja.x - recorte.x,
+            caja.y - recorte.y,
+            sprite.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            tiny_skia::Transform::identity(),
+            None,
+        );
+        let buf = sprite.take();
+        SPRITE.with(|b| *b.borrow_mut() = buf);
+    }
+}
+
+thread_local! {
+    static SPRITE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Lee un número (entero o flotante). Si falta, usa `defecto` sin avisar; si

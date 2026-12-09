@@ -2,10 +2,42 @@ use super::{avisar_desconocidas, num_rango, Capa, Contexto};
 use crate::escena::CapaDef;
 use crate::geom::Rect;
 use resvg::usvg;
-use std::path::Path;
+use std::path::{Component, Path};
 
-/// Tope de píxeles del SVG rasterizado (16 Mpx).
-const MAX_PIXELES: u64 = 16 << 20;
+/// Tope de píxeles del SVG rasterizado: 4 Mpx o la pantalla, lo que sea mayor.
+const MIN_TOPE_PIXELES: u64 = 4 << 20;
+const MAX_NODOS: usize = 10_000;
+const MAX_ANIDADOS: usize = 64;
+
+/// Rechaza SVG con filtros, demasiados nodos o demasiados grupos anidados que
+/// exigen capas aisladas (opacidad, máscara, recorte). Recorrido iterativo.
+fn validar_arbol(arbol: &usvg::Tree) -> Result<(), String> {
+    let mut nodos = 0usize;
+    let mut pila: Vec<(&usvg::Group, usize)> = vec![(arbol.root(), 0)];
+    while let Some((g, prof)) = pila.pop() {
+        if !g.filters().is_empty() {
+            return Err("filtros SVG no soportados".to_string());
+        }
+        let aislado =
+            g.isolate() || g.opacity().get() < 1.0 || g.mask().is_some() || g.clip_path().is_some();
+        let prof = prof + usize::from(aislado);
+        if prof > MAX_ANIDADOS {
+            return Err(format!(
+                "SVG con más de {MAX_ANIDADOS} grupos anidados con capa propia"
+            ));
+        }
+        for n in g.children() {
+            nodos += 1;
+            if nodos > MAX_NODOS {
+                return Err(format!("SVG con más de {MAX_NODOS} nodos"));
+            }
+            if let usvg::Node::Group(h) = n {
+                pila.push((h, prof));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Capa estática: el SVG se rasteriza una vez, en la base.
 pub struct Svg {
@@ -31,10 +63,18 @@ impl Svg {
         let y = num_rango(p, "y", 0.15, -4.0, 4.0, avisos);
         let ancho = num_rango(p, "ancho", 0.08, 0.001, 4.0, avisos);
 
-        let ruta = dir.join(archivo);
-        crate::limite_tamano(&ruta)?;
-        let datos =
-            std::fs::read(&ruta).map_err(|e| format!("no se pudo leer {}: {e}", ruta.display()))?;
+        let rel = Path::new(archivo);
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(format!(
+                "archivo: ruta no permitida \"{archivo}\" (debe ser relativa, sin \"..\")"
+            ));
+        }
+        let ruta = dir.join(rel);
+        let datos = crate::archivo::leer_limitado(&ruta, crate::MAX_ARCHIVO)?;
         let opt = usvg::Options::default();
         let resolvers = usvg::Resolvers {
             // Sin acceso a archivos ni imágenes incrustadas: solo vectores.
@@ -45,6 +85,7 @@ impl Svg {
         };
         let arbol = usvg::Tree::from_data(&datos, &opt, &resolvers)
             .map_err(|e| format!("SVG inválido ({}): {e}", ruta.display()))?;
+        validar_arbol(&arbol)?;
         let tam = arbol.size();
         let (sw, sh) = (tam.width() as f64, tam.height() as f64);
         if !(sw > 0.0 && sh > 0.0) {
@@ -52,8 +93,9 @@ impl Svg {
         }
         let w_px = ancho * ctx.ancho as f64;
         let escala = w_px / sw;
+        let tope = (ctx.ancho as u64 * ctx.alto as u64).max(MIN_TOPE_PIXELES) as f64;
         let (pw, ph) = ((sw * escala).ceil(), (sh * escala).ceil());
-        if pw < 1.0 || ph < 1.0 || pw * ph > MAX_PIXELES as f64 {
+        if pw < 1.0 || ph < 1.0 || pw * ph > tope {
             return Err(format!("tamaño del SVG fuera de rango ({pw}×{ph} px)"));
         }
         let mut pix = tiny_skia::Pixmap::new(pw as u32, ph as u32).ok_or("no cabe en memoria")?;

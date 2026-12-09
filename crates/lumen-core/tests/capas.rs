@@ -196,3 +196,116 @@ fn svg_estatica() {
     );
     assert_eq!(m.proximo_tick(0.0), None);
 }
+
+fn svg_malo(nombre: &str, contenido: &str) -> (std::path::PathBuf, Motor) {
+    let dir = std::env::temp_dir().join(format!("lumen-svg-{}-{nombre}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("x.svg"), contenido).unwrap();
+    let e = esc("[[capa]]\ntipo = \"svg\"\narchivo = \"x.svg\"\n");
+    let m = Motor::new(&e, &dir, 320, 180, 1.0, 10, 1);
+    (dir, m)
+}
+
+fn omitida(m: &Motor, texto: &str) {
+    assert!(
+        m.avisos()
+            .iter()
+            .any(|a| a.contains("omitida") && a.contains(texto)),
+        "{:?}",
+        m.avisos()
+    );
+}
+
+#[test]
+fn svg_rechaza_filtros() {
+    let s = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><filter id="f"><feGaussianBlur stdDeviation="2"/></filter><rect width="10" height="10" filter="url(#f)"/></svg>"##;
+    let (d, m) = svg_malo("filtro", s);
+    omitida(&m, "filtros");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn svg_rechaza_anidado_profundo() {
+    let mut s = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">"#);
+    for _ in 0..200 {
+        s.push_str(r#"<g opacity="0.9">"#);
+    }
+    s.push_str(r#"<rect width="10" height="10"/>"#);
+    for _ in 0..200 {
+        s.push_str("</g>");
+    }
+    s.push_str("</svg>");
+    let ini = std::time::Instant::now();
+    let (d, m) = svg_malo("anidado", &s);
+    assert!(ini.elapsed().as_secs() < 5);
+    omitida(&m, "anidados");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn svg_rechaza_demasiados_nodos() {
+    let mut s = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">"#);
+    for _ in 0..10_500 {
+        s.push_str(r#"<rect width="1" height="1"/>"#);
+    }
+    s.push_str("</svg>");
+    let (d, m) = svg_malo("nodos", &s);
+    omitida(&m, "nodos");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn svg_rechaza_rutas_peligrosas() {
+    for ruta in ["/etc/passwd", "../x.svg", "a/../../x.svg"] {
+        let e = esc(&format!("[[capa]]\ntipo = \"svg\"\narchivo = \"{ruta}\"\n"));
+        let m = Motor::new(&e, Path::new("."), 64, 36, 1.0, 10, 1);
+        omitida(&m, "no permitida");
+    }
+}
+
+#[test]
+fn onda_recortes_arbitrarios_exactos() {
+    let e = esc(
+        "[[capa]]\ntipo = \"onda\"\ny = 0.5\namplitud = 0.1\nlineas = [ { color = \"#22d3ee\", grosor = 1.5 }, { color = \"#a855f7\", grosor = 1.2 } ]\n",
+    );
+    let (w, h) = (200u32, 120u32);
+    let completo = Motor::render_completo(&e, Path::new("."), w, h, 1.0, 1, 3.3);
+    let ctx = lumen_core::capa::Contexto {
+        ancho: w,
+        alto: h,
+        escala_px: 1.0,
+        semilla: 1,
+    };
+    let mut c =
+        lumen_core::capa::construir_capa(&e.capas[0], &ctx, Path::new("."), &mut Vec::new())
+            .unwrap();
+    c.actualizar(3.3, &mut Vec::new());
+    let mut s = 12345u64;
+    let mut r = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    for _ in 0..300 {
+        let rect = lumen_core::Rect {
+            x: (r() % w as u64) as i32,
+            y: (r() % h as u64) as i32,
+            w: (r() % 40 + 1) as u32,
+            h: (r() % 40 + 1) as u32,
+        };
+        let Some(rect) = rect.recortar(w, h) else {
+            continue;
+        };
+        let mut lienzo = tiny_skia::Pixmap::new(rect.w, rect.h).unwrap();
+        lienzo.fill(tiny_skia::Color::BLACK);
+        c.pintar(&mut lienzo, &rect);
+        for fy in 0..rect.h {
+            for fx in 0..rect.w {
+                let a = ((fy * rect.w + fx) * 4) as usize;
+                let b = (((rect.y as u32 + fy) * w + rect.x as u32 + fx) * 4) as usize;
+                assert_eq!(lienzo.data()[a..a + 4], completo.data()[b..b + 4]);
+            }
+        }
+    }
+}

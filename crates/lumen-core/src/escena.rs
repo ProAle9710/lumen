@@ -89,9 +89,9 @@ impl Escena {
     }
 
     pub fn cargar(ruta: &Path) -> Result<Escena, String> {
-        crate::limite_tamano(ruta)?;
-        let s = std::fs::read_to_string(ruta)
-            .map_err(|e| format!("no se pudo leer {}: {e}", ruta.display()))?;
+        let bytes = crate::archivo::leer_limitado(ruta, crate::MAX_ARCHIVO)?;
+        let s = String::from_utf8(bytes)
+            .map_err(|_| format!("{} no es UTF-8 válido", ruta.display()))?;
         let stem = ruta
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())

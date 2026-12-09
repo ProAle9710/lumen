@@ -165,16 +165,18 @@ impl Config {
 
     /// Archivo ausente = valores por defecto sin error.
     pub fn cargar(ruta: &Path) -> (Config, Vec<String>) {
-        if let Err(e) = crate::limite_tamano(ruta) {
-            return (Config::default(), vec![e]);
+        if matches!(std::fs::metadata(ruta), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return (Config::default(), Vec::new());
         }
-        match std::fs::read_to_string(ruta) {
-            Ok(s) => Config::desde_str(&s),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), Vec::new()),
-            Err(e) => (
-                Config::default(),
-                vec![format!("no se pudo leer {}: {e}", ruta.display())],
-            ),
+        match crate::archivo::leer_limitado(ruta, crate::MAX_ARCHIVO) {
+            Ok(b) => match String::from_utf8(b) {
+                Ok(s) => Config::desde_str(&s),
+                Err(_) => (
+                    Config::default(),
+                    vec![format!("{} no es UTF-8 válido", ruta.display())],
+                ),
+            },
+            Err(e) => (Config::default(), vec![e]),
         }
     }
 }
