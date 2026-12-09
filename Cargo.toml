@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lumen-core"]
+members = ["crates/lumen-core", "crates/lumen"]
 
 [workspace.package]
 edition = "2021"
