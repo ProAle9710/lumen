@@ -90,3 +90,17 @@ fn tamano_cero_no_entra_en_panico() {
     m.tick(0.0);
     assert_eq!((m.marco().width(), m.marco().height()), (1, 1));
 }
+
+#[test]
+fn redimensionar_y_forzar_devuelven_pantalla_completa() {
+    let mut m = Motor::new(&esc(DOS), Path::new("."), 640, 360, 10, 1);
+    m.tick(0.0);
+    m.redimensionar(320, 200);
+    assert_eq!(m.tick(0.0), vec![m.rect_total()]);
+    assert_eq!(m.rect_total().w, 320);
+    m.forzar_completo();
+    let t = 0.4;
+    assert_eq!(m.tick(t), vec![m.rect_total()]);
+    let r = Motor::render_completo(&esc(DOS), Path::new("."), 320, 200, 1, t);
+    assert_eq!(m.marco().data(), r.data());
+}

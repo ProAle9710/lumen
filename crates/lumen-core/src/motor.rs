@@ -16,7 +16,7 @@ struct EstadoCapa {
 impl EstadoCapa {
     fn vencida(&self, t: f64) -> bool {
         match self.ultimo {
-            None => self.capa.proximo_cambio(t).is_some(),
+            None => true,
             Some(u) => {
                 t + EPS >= u + self.intervalo
                     && self.capa.proximo_cambio(u).is_some_and(|c| c <= t + EPS)
@@ -26,7 +26,7 @@ impl EstadoCapa {
 
     fn proximo(&self, t: f64) -> Option<f64> {
         match self.ultimo {
-            None => self.capa.proximo_cambio(t).map(|_| t),
+            None => Some(t),
             Some(u) => self
                 .capa
                 .proximo_cambio(u)
@@ -46,6 +46,8 @@ pub struct Motor {
     marco: Pixmap,
     capas: Vec<EstadoCapa>,
     avisos: Vec<String>,
+    scratch: Vec<u8>,
+    completo: bool,
 }
 
 fn nuevo_pixmap(ancho: u32, alto: u32) -> Pixmap {
@@ -88,15 +90,63 @@ fn pintar_fondo(base: &mut Pixmap, fondo: &Fondo) {
     }
 }
 
-fn copiar_region(origen: &Pixmap, destino: &mut Pixmap, r: &Rect) {
+/// Copia la región `r` de `origen` (pantalla) a `destino` (del tamaño de `r`).
+fn extraer(origen: &Pixmap, r: &Rect, destino: &mut Pixmap) {
     let stride = origen.width() as usize * 4;
-    let (x, w) = (r.x as usize * 4, r.w as usize * 4);
+    let w = r.w as usize * 4;
     let src = origen.data();
     let dst = destino.data_mut();
-    for fila in r.y as usize..(r.y as usize + r.h as usize) {
-        let i = fila * stride + x;
-        dst[i..i + w].copy_from_slice(&src[i..i + w]);
+    for fila in 0..r.h as usize {
+        let i = (r.y as usize + fila) * stride + r.x as usize * 4;
+        dst[fila * w..(fila + 1) * w].copy_from_slice(&src[i..i + w]);
     }
+}
+
+/// Copia `origen` (del tamaño de `r`) a la región `r` de `destino` (pantalla).
+fn volcar(origen: &Pixmap, r: &Rect, destino: &mut Pixmap) {
+    let stride = destino.width() as usize * 4;
+    let w = r.w as usize * 4;
+    let src = origen.data();
+    let dst = destino.data_mut();
+    for fila in 0..r.h as usize {
+        let i = (r.y as usize + fila) * stride + r.x as usize * 4;
+        dst[i..i + w].copy_from_slice(&src[fila * w..(fila + 1) * w]);
+    }
+}
+
+fn construir(
+    esc: &Escena,
+    dir: &Path,
+    ancho: u32,
+    alto: u32,
+    fps_max: u32,
+    semilla: u64,
+) -> (Pixmap, Vec<EstadoCapa>, Vec<String>) {
+    let ctx = Contexto {
+        ancho,
+        alto,
+        escala_px: 1.0,
+        semilla,
+    };
+    let mut base = nuevo_pixmap(ancho, alto);
+    pintar_fondo(&mut base, &esc.fondo);
+    let mut avisos = esc.avisos.clone();
+    let mut capas = Vec::new();
+    for (i, def) in esc.capas.iter().enumerate() {
+        match construir_capa(def, &ctx, dir) {
+            Ok(capa) => {
+                capa.pintar_base(&mut base);
+                let fps = capa.fps().clamp(1, fps_max);
+                capas.push(EstadoCapa {
+                    capa,
+                    ultimo: None,
+                    intervalo: 1.0 / fps as f64,
+                });
+            }
+            Err(e) => avisos.push(format!("capa {} ({}) omitida: {e}", i + 1, def.tipo)),
+        }
+    }
+    (base, capas, avisos)
 }
 
 impl Motor {
@@ -110,30 +160,7 @@ impl Motor {
     ) -> Motor {
         let (ancho, alto) = (ancho.max(1), alto.max(1));
         let fps_max = fps_max.max(1);
-        let ctx = Contexto {
-            ancho,
-            alto,
-            escala_px: 1.0,
-            semilla,
-        };
-        let mut base = nuevo_pixmap(ancho, alto);
-        pintar_fondo(&mut base, &esc.fondo);
-        let mut avisos = esc.avisos.clone();
-        let mut capas = Vec::new();
-        for (i, def) in esc.capas.iter().enumerate() {
-            match construir_capa(def, &ctx, dir) {
-                Ok(capa) => {
-                    capa.pintar_base(&mut base);
-                    let fps = capa.fps().clamp(1, fps_max);
-                    capas.push(EstadoCapa {
-                        capa,
-                        ultimo: None,
-                        intervalo: 1.0 / fps as f64,
-                    });
-                }
-                Err(e) => avisos.push(format!("capa {} ({}) omitida: {e}", i + 1, def.tipo)),
-            }
-        }
+        let (base, capas, avisos) = construir(esc, dir, ancho, alto, fps_max, semilla);
         let marco = base.clone();
         Motor {
             esc: esc.clone(),
@@ -146,7 +173,24 @@ impl Motor {
             marco,
             capas,
             avisos,
+            scratch: Vec::new(),
+            completo: false,
         }
+    }
+
+    /// Rect de pantalla completa.
+    pub fn rect_total(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            w: self.ancho,
+            h: self.alto,
+        }
+    }
+
+    /// El próximo `tick` repinta y devuelve la pantalla completa.
+    pub fn forzar_completo(&mut self) {
+        self.completo = true;
     }
 
     pub fn avisos(&self) -> &[String] {
@@ -169,16 +213,27 @@ impl Motor {
                 c.ultimo = Some(t);
             }
         }
-        let recortados = sucio
-            .iter()
-            .filter_map(|r| r.recortar(self.ancho, self.alto))
-            .collect();
-        let rects = fusionar(recortados, MAX_RECTS);
+        let rects = if self.completo {
+            self.completo = false;
+            vec![self.rect_total()]
+        } else {
+            let recortados = sucio
+                .iter()
+                .filter_map(|r| r.recortar(self.ancho, self.alto))
+                .collect();
+            fusionar(recortados, MAX_RECTS)
+        };
         for r in &rects {
-            copiar_region(&self.base, &mut self.marco, r);
+            let mut buf = std::mem::take(&mut self.scratch);
+            buf.resize(r.w as usize * r.h as usize * 4, 0);
+            let size = tiny_skia::IntSize::from_wh(r.w, r.h).expect("rect no vacío");
+            let mut lienzo = Pixmap::from_vec(buf, size).expect("tamaño de buffer exacto");
+            extraer(&self.base, r, &mut lienzo);
             for c in &self.capas {
-                c.capa.pintar(&mut self.marco, r);
+                c.capa.pintar(&mut lienzo, r);
             }
+            volcar(&lienzo, r, &mut self.marco);
+            self.scratch = lienzo.take();
         }
         rects
     }
@@ -187,16 +242,24 @@ impl Motor {
         &self.marco
     }
 
-    /// Equivale a crear un motor nuevo con el tamaño dado.
+    /// Equivale a crear un motor nuevo con el tamaño dado; el próximo `tick`
+    /// devuelve la pantalla completa.
     pub fn redimensionar(&mut self, ancho: u32, alto: u32) {
-        *self = Motor::new(
+        self.ancho = ancho.max(1);
+        self.alto = alto.max(1);
+        let (base, capas, avisos) = construir(
             &self.esc,
             &self.dir,
-            ancho,
-            alto,
+            self.ancho,
+            self.alto,
             self.fps_max,
             self.semilla,
         );
+        self.marco = base.clone();
+        self.base = base;
+        self.capas = capas;
+        self.avisos = avisos;
+        self.completo = true;
     }
 
     /// Referencia independiente: motor nuevo, estado en `t`, repintado completo.
@@ -224,5 +287,72 @@ impl Motor {
             c.capa.pintar(&mut m.marco, &todo);
         }
         m.marco
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Capa estática sin cambios futuros: solo pinta tras su primer `actualizar`.
+    struct Fija {
+        rect: Rect,
+        lista: bool,
+    }
+
+    impl Capa for Fija {
+        fn proximo_cambio(&self, _t: f64) -> Option<f64> {
+            None
+        }
+        fn actualizar(&mut self, _t: f64, sucio: &mut Vec<Rect>) {
+            if !self.lista {
+                self.lista = true;
+                sucio.push(self.rect);
+            }
+        }
+        fn pintar(&self, lienzo: &mut Pixmap, recorte: &Rect) {
+            if !self.lista || self.rect.interseca(recorte).is_none() {
+                return;
+            }
+            let r = self.rect;
+            let sr =
+                tiny_skia::Rect::from_xywh(r.x as f32, r.y as f32, r.w as f32, r.h as f32).unwrap();
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color_rgba8(0, 0, 255, 255);
+            paint.anti_alias = false;
+            let t = Transform::from_translate(-recorte.x as f32, -recorte.y as f32);
+            lienzo.fill_rect(sr, &paint, t, None);
+        }
+        fn fps(&self) -> u32 {
+            1
+        }
+    }
+
+    fn pixel(p: &Pixmap, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * p.width() + x) * 4) as usize;
+        p.data()[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn capa_sin_cambios_se_inicializa_en_el_primer_tick() {
+        let esc = Escena::desde_str("[[capa]]\ntipo = \"parpadeo\"\nlado = 20\n").unwrap();
+        let mut m = Motor::new(&esc, Path::new("."), 100, 100, 10, 1);
+        let rect = Rect {
+            x: 55,
+            y: 55,
+            w: 10,
+            h: 10,
+        };
+        m.capas.push(EstadoCapa {
+            capa: Box::new(Fija { rect, lista: false }),
+            ultimo: None,
+            intervalo: 1.0,
+        });
+        assert_eq!(m.proximo_tick(0.0), Some(0.0));
+        m.tick(0.0);
+        // El parpadeo (50,50,20,20) se apaga y repinta una región que solapa la fija.
+        m.tick(0.6);
+        assert_eq!(pixel(m.marco(), 60, 60), [0, 0, 255, 255]);
+        assert_eq!(pixel(m.marco(), 51, 51), [0, 0, 0, 255]);
     }
 }

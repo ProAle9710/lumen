@@ -68,13 +68,11 @@ impl Capa for Parpadeo {
         }
     }
 
-    fn pintar(&self, marco: &mut tiny_skia::Pixmap, recorte: &Rect) {
-        if !self.visible {
+    fn pintar(&self, lienzo: &mut tiny_skia::Pixmap, recorte: &Rect) {
+        if !self.visible || self.rect.interseca(recorte).is_none() {
             return;
         }
-        let Some(r) = self.rect.interseca(recorte) else {
-            return;
-        };
+        let r = self.rect;
         let Some(sr) = tiny_skia::Rect::from_xywh(r.x as f32, r.y as f32, r.w as f32, r.h as f32)
         else {
             return;
@@ -82,7 +80,8 @@ impl Capa for Parpadeo {
         let mut paint = tiny_skia::Paint::default();
         paint.set_color_rgba8(self.color.r, self.color.g, self.color.b, self.color.a);
         paint.anti_alias = false;
-        marco.fill_rect(sr, &paint, tiny_skia::Transform::identity(), None);
+        let t = tiny_skia::Transform::from_translate(-recorte.x as f32, -recorte.y as f32);
+        lienzo.fill_rect(sr, &paint, t, None);
     }
 
     fn fps(&self) -> u32 {

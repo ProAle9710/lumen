@@ -5,6 +5,10 @@ use crate::escena::CapaDef;
 use crate::geom::Rect;
 use std::path::Path;
 
+/// Tamaños y distancias en píxeles de los params de una capa son píxeles
+/// lógicos: la capa los multiplica por `escala_px`. Hoy `escala_px` es siempre
+/// 1.0; la ventana aplica la `escala` del usuario renderizando una superficie
+/// más pequeña.
 pub struct Contexto {
     pub ancho: u32,
     pub alto: u32,
@@ -23,8 +27,12 @@ pub trait Capa {
     fn proximo_cambio(&self, t: f64) -> Option<f64>;
     /// Avanza el estado a t y añade los rects que cambian (posición vieja y nueva).
     fn actualizar(&mut self, t: f64, sucio: &mut Vec<Rect>);
-    /// Pinta los elementos animados que tocan `recorte`, recortando a él.
-    fn pintar(&self, marco: &mut tiny_skia::Pixmap, recorte: &Rect);
+    /// Pinta los elementos animados que tocan `recorte`. `lienzo` es un pixmap
+    /// exactamente del tamaño de `recorte` cuyo píxel (0,0) es el píxel de
+    /// pantalla (recorte.x, recorte.y): dibuja con
+    /// `Transform::from_translate(-recorte.x, -recorte.y)`. Así el recorte (y
+    /// el antialias en sus bordes) es exacto sin máscaras.
+    fn pintar(&self, lienzo: &mut tiny_skia::Pixmap, recorte: &Rect);
     /// fps que pide la capa (se limita a fps_max).
     fn fps(&self) -> u32;
 }
