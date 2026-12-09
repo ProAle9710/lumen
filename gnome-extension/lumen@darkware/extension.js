@@ -3,12 +3,18 @@
 // Mecanismo tomado de hanabi-extension@jeffshee.github.io (ver spec §7.6).
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Background from 'resource:///org/gnome/shell/ui/background.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
+import * as Workspace from 'resource:///org/gnome/shell/ui/workspace.js';
+import * as WorkspaceThumbnail from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
 
 import {leer} from './toml.js';
 
@@ -27,6 +33,9 @@ const ENVIO_TIMEOUT_MS = 2000;
 // Evita que un disable->enable rápido deje dos motores solapados sobre lumen.sock.
 let procViejo = null;
 let esperaViejo = [];
+// Pausa manual del usuario (botón del menú rápido). Vive en el módulo para sobrevivir a
+// disable()/enable() (p. ej. al bloquear la pantalla); se pierde al reiniciar el shell.
+let pausadoManual = false;
 
 const esRenderer = w => w?.title === TITULO;
 
@@ -82,8 +91,7 @@ class Motor {
         this._enviado = null;        // último estado confirmado al motor actual
         this._enviando = false;
         this._socketRetryId = 0;
-        this._cancel = null;         // Cancellable del envío en curso
-        this._timeoutId = 0;         // timeout de 2 s del envío en curso
+        this._activas = new Set();   // órdenes en vuelo ({cancel, timeoutId}): cada una con el suyo
         this._espera = null;         // callback registrado esperando al motor viejo
     }
 
@@ -170,6 +178,14 @@ class Motor {
         this._intentarEnviar(0);
     }
 
+    /** Orden puntual `siguiente`: no toca el estado de pausa ni cancela otras órdenes en vuelo. */
+    siguienteEscena() {
+        if (!this._proc) return;
+        this._orden('siguiente', ok => {
+            if (!ok) console.warn('Lumen: no se pudo enviar la orden "siguiente"');
+        });
+    }
+
     _intentarEnviar(n) {
         if (this._enviando || !this._proc || this._deseado === null) return;
         const pausa = this._deseado;
@@ -204,20 +220,21 @@ class Motor {
         const ruta = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lumen.sock']);
         const cliente = new Gio.SocketClient();
         const cancel = new Gio.Cancellable();
-        this._cancel = cancel;
+        const activa = {cancel, timeoutId: 0};
+        this._activas.add(activa);
         let hecho = false;
         let conn = null;
         const fin = ok => {
             if (hecho) return;
             hecho = true;
-            if (this._timeoutId) { GLib.source_remove(this._timeoutId); this._timeoutId = 0; }
-            if (this._cancel === cancel) this._cancel = null;
+            if (activa.timeoutId) { GLib.source_remove(activa.timeoutId); activa.timeoutId = 0; }
+            this._activas.delete(activa);
             if (conn) { try { conn.close(null); } catch (_e) { /* ya cerrada */ } }
             cb(ok);
         };
         // Si el motor no contesta en 2 s se cancela y se reintenta según la política normal.
-        this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ENVIO_TIMEOUT_MS, () => {
-            this._timeoutId = 0;
+        activa.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ENVIO_TIMEOUT_MS, () => {
+            activa.timeoutId = 0;
             cancel.cancel();
             fin(false);
             return GLib.SOURCE_REMOVE;
@@ -256,8 +273,10 @@ class Motor {
         this._parado = true;
         if (this._reintentoId) { GLib.source_remove(this._reintentoId); this._reintentoId = 0; }
         if (this._socketRetryId) { GLib.source_remove(this._socketRetryId); this._socketRetryId = 0; }
-        if (this._timeoutId) { GLib.source_remove(this._timeoutId); this._timeoutId = 0; }
-        this._cancel?.cancel();
+        for (const a of [...this._activas]) {
+            if (a.timeoutId) { GLib.source_remove(a.timeoutId); a.timeoutId = 0; }
+            a.cancel.cancel();
+        }
         if (this._espera) {
             esperaViejo = esperaViejo.filter(f => f !== this._espera);
             this._espera = null;
@@ -405,6 +424,8 @@ class Pausa {
     }
 
     _debePausar() {
+        // Pausa manual del usuario: prevalece sobre todo lo demás.
+        if (pausadoManual) return true;
         // Pantalla bloqueada: el fondo no se ve.
         if (Main.sessionMode.currentMode === 'unlock-dialog') return true;
         // Vista general y cajón de apps: el fondo se ve, nunca se pausa.
@@ -439,6 +460,11 @@ class Pausa {
         this._programar();
     }
 
+    fijarManual(pausado) {
+        pausadoManual = pausado;
+        this._programar();
+    }
+
     destruir() {
         if (this._idleId) { GLib.source_remove(this._idleId); this._idleId = 0; }
         for (const [obj, id] of this._senales) {
@@ -452,6 +478,39 @@ class Pausa {
         this._focoId = 0;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Botón del menú rápido: encendido = fondo animado en marcha (lógica automática);
+// apagado = pausado manualmente.
+// ---------------------------------------------------------------------------
+const LumenToggle = GObject.registerClass(
+class LumenToggle extends QuickMenuToggle {
+    _init(extension, accion) {
+        // Icono simbólico propio (instalado en ~/.local/share/icons): por
+        // nombre, para que el shell lo recoloree según el tema.
+        const icono = Gio.ThemedIcon.new_from_names(['lumen-symbolic', 'preferences-desktop-wallpaper-symbolic']);
+        super._init({
+            title: 'Fondo animado',
+            gicon: icono,
+            toggleMode: true,
+            checked: !pausadoManual,
+        });
+        this.menu.setHeader(icono, 'Lumen');
+        this.connect('notify::checked', () => accion.manual(!this.checked));
+        this.menu.addAction('Siguiente escena', () => accion.siguiente());
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this.menu.addAction('Opciones…', () => extension.openPreferences());
+    }
+});
+
+const LumenIndicador = GObject.registerClass(
+class LumenIndicador extends SystemIndicator {
+    _init(extension, accion) {
+        super._init();
+        // Sin icono en la barra: solo el toggle (el indicador queda invisible).
+        this.quickSettingsItems.push(new LumenToggle(extension, accion));
+    }
+});
 
 // ---------------------------------------------------------------------------
 // Extensión.
@@ -481,7 +540,10 @@ export default class LumenExtension extends Extension {
         this._wmSenales = [];
         this._startupId = 0;
 
-        this._todosActores = () => global.get_window_actors();
+        // Lista sin filtrar: el override de get_window_actors oculta el motor al resto del shell,
+        // pero la extensión necesita su actor para clonarlo.
+        const origActores = Shell.Global.prototype.get_window_actors;
+        this._todosActores = () => origActores.call(global);
 
         this._instalarOverrides();
         this._vigilarConfig();
@@ -491,6 +553,11 @@ export default class LumenExtension extends Extension {
 
         this._motor = new Motor(this._config.binario, tamanoPrincipal());
         this._pausa = new Pausa(this._config, this._motor);
+        this._indicador = new LumenIndicador(this, {
+            manual: pausado => this._pausa?.fijarManual(pausado),
+            siguiente: () => this._motor?.siguienteEscena(),
+        });
+        Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicador);
         this._monitoresId = Main.layoutManager.connect('monitors-changed', () => {
             this._motor?.fijarTamano(tamanoPrincipal()); // el clon sigue en FILL
         });
@@ -524,6 +591,11 @@ export default class LumenExtension extends Extension {
                 if (this._monitoresId) Main.layoutManager.disconnect(this._monitoresId);
                 this._monitoresId = 0;
             });
+            paso('menú rápido', () => {
+                this._indicador?.quickSettingsItems.forEach(i => i.destroy());
+                this._indicador?.destroy();
+            });
+            this._indicador = null;
             paso('config', () => this._dejarDeVigilarConfig());
             paso('pausa', () => this._pausa?.destruir());
             this._pausa = null;
@@ -658,7 +730,44 @@ export default class LumenExtension extends Extension {
                 return actor;
             };
         });
-        // La ventana del motor NO se oculta (decisión del usuario, spec §12): se ve en Alt-Tab,
-        // vista general y dock. Solo se muestra además, clonada, como fondo.
+        // La ventana del motor se oculta en Alt-Tab, vista general, dock y lista de apps
+        // (si no, sale como «Unknown»). Solo se ve, clonada, como fondo. Spec §12.
+        inj.overrideMethod(Shell.Global.prototype, 'get_window_actors', orig => {
+            return function () {
+                return orig.call(this).filter(a => !esRenderer(a.meta_window));
+            };
+        });
+        for (const proto of [Workspace.Workspace.prototype, WorkspaceThumbnail.WorkspaceThumbnail.prototype]) {
+            inj.overrideMethod(proto, '_isOverviewWindow', orig => {
+                return function (window) {
+                    return esRenderer(window) ? false : orig.call(this, window);
+                };
+            });
+        }
+        inj.overrideMethod(Meta.Display.prototype, 'get_tab_list', orig => {
+            return function (type, workspace) {
+                return orig.call(this, type, workspace).filter(w => !esRenderer(w));
+            };
+        });
+        inj.overrideMethod(Shell.WindowTracker.prototype, 'get_window_app', orig => {
+            return function (window) {
+                return esRenderer(window) ? null : orig.call(this, window);
+            };
+        });
+        inj.overrideMethod(Shell.App.prototype, 'get_windows', orig => {
+            return function () {
+                return orig.call(this).filter(w => !esRenderer(w));
+            };
+        });
+        inj.overrideMethod(Shell.App.prototype, 'get_n_windows', _orig => {
+            return function () {
+                return this.get_windows().length;
+            };
+        });
+        inj.overrideMethod(Shell.AppSystem.prototype, 'get_running', orig => {
+            return function () {
+                return orig.call(this).filter(app => app.get_n_windows() > 0);
+            };
+        });
     }
 }

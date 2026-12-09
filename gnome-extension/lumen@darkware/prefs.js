@@ -1,5 +1,6 @@
 // Ventana de opciones de Lumen (GNOME 51, ESM). Cada cambio escribe config.toml al instante.
 import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
@@ -7,6 +8,7 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {leer, escribir, flotante} from './toml.js';
+import {analizar, fijar} from './escena-toml.js';
 
 const ORDENES = ['alfabetico', 'aleatorio'];
 
@@ -57,6 +59,267 @@ function enviarSiguiente(cb) {
                 });
             });
     });
+}
+
+const CARPETA_DEFECTO = '~/.local/share/lumen/escenas';
+const LIMITE_ESCENA = 256 * 1024;
+const ANTIRREBOTE_MS = 300;
+const TIPOS = {estrellas: 'Estrellas', onda: 'Onda', polvo: 'Polvo', ascii: 'ASCII', svg: 'Imagen SVG'};
+const FPS_DEFECTO = {estrellas: 4, onda: 10, polvo: 6, ascii: 10};
+
+function carpetaEscenas() {
+    const c = leerConfig().carpeta;
+    return expandir(typeof c === 'string' && c ? c : CARPETA_DEFECTO);
+}
+
+function listarEscenas(carpeta) {
+    const nombres = [];
+    try {
+        const en = Gio.File.new_for_path(carpeta).enumerate_children('standard::name,standard::type', Gio.FileQueryInfoFlags.NONE, null);
+        let info;
+        while ((info = en.next_file(null)) !== null) {
+            const n = info.get_name();
+            if (n.endsWith('.toml') && info.get_file_type() !== Gio.FileType.DIRECTORY) nombres.push(n);
+        }
+    } catch (_e) { /* carpeta inexistente o ilegible: lista vacía */ }
+    return nombres.sort((a, b) => a.localeCompare(b));
+}
+
+function leerEscena(ruta) {
+    const [, bytes] = Gio.File.new_for_path(ruta).load_contents(null);
+    if (bytes.length > LIMITE_ESCENA) throw new Error('el archivo supera 256 KiB');
+    return new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
+}
+
+function rgbaAHex(rgba) {
+    const c = x => Math.round(Math.min(1, Math.max(0, x)) * 255).toString(16).padStart(2, '0');
+    return `#${c(rgba.red)}${c(rgba.green)}${c(rgba.blue)}`;
+}
+
+function hexARgba(hex) {
+    const rgba = new Gdk.RGBA();
+    if (!rgba.parse(typeof hex === 'string' ? hex : '#ffffff')) rgba.parse('#ffffff');
+    return rgba;
+}
+
+// Escribe los cambios pendientes de cada escena con antirrebote, releyendo el archivo antes de escribir.
+class GuardaEscenas {
+    constructor(window) {
+        this._window = window;
+        this._pend = new Map(); // ruta -> {timeout, cambios: Map}
+    }
+
+    programar(ruta, capa, clave, valor, tipo = null) {
+        let p = this._pend.get(ruta);
+        if (!p) { p = {timeout: 0, cambios: new Map()}; this._pend.set(ruta, p); }
+        p.cambios.set(`${capa}:${clave}`, {capa, clave, valor, tipo});
+        if (p.timeout) GLib.source_remove(p.timeout);
+        p.timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ANTIRREBOTE_MS, () => {
+            p.timeout = 0;
+            this._volcar(ruta);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _volcar(ruta) {
+        const p = this._pend.get(ruta);
+        if (!p || p.cambios.size === 0) return;
+        if (p.timeout) { GLib.source_remove(p.timeout); p.timeout = 0; }
+        const cambios = [...p.cambios.values()];
+        p.cambios.clear();
+        const nombre = GLib.path_get_basename(ruta);
+        try {
+            let texto = leerEscena(ruta);
+            const {capas} = analizar(texto);
+            if (cambios.some(c => c.capa !== null && capas[c.capa]?.tipo !== c.tipo)) {
+                this._window.add_toast(new Adw.Toast({title: 'La escena cambió fuera de la ventana; vuelve a abrirla'}));
+                return;
+            }
+            for (const c of cambios) texto = fijar(texto, c.capa, c.clave, c.valor);
+            Gio.File.new_for_path(ruta).replace_contents(new TextEncoder().encode(texto), null, false,
+                Gio.FileCreateFlags.NONE, null);
+        } catch (e) {
+            this._window.add_toast(new Adw.Toast({title: `No se pudo guardar ${nombre}: ${e.message}`}));
+        }
+    }
+
+    volcarTodo() {
+        for (const ruta of [...this._pend.keys()]) this._volcar(ruta);
+    }
+}
+
+function construirGrupoEscena(guarda, ruta, nombreArchivo, texto) {
+    const {cabecera, capas} = analizar(texto);
+    const num = (v, d) => typeof v === 'number' && Number.isFinite(v) ? v : d;
+    const par = (v, d) => Array.isArray(v) && v.length === 2 && v.every(x => typeof x === 'number' && Number.isFinite(x)) ? v : d;
+    const grupo = new Adw.PreferencesGroup({
+        title: typeof cabecera.nombre === 'string' && cabecera.nombre ? cabecera.nombre : nombreArchivo,
+        description: nombreArchivo,
+    });
+
+    const filaColor = (anadir, titulo, hex, alCambiar) => {
+        const fila = new Adw.ActionRow({title: titulo});
+        const boton = new Gtk.ColorDialogButton({
+            dialog: new Gtk.ColorDialog({with_alpha: false, title: titulo}),
+            rgba: hexARgba(hex), valign: Gtk.Align.CENTER,
+        });
+        boton.connect('notify::rgba', () => alCambiar(rgbaAHex(boton.rgba)));
+        fila.add_suffix(boton);
+        fila.activatable_widget = boton;
+        anadir(fila);
+        return fila;
+    };
+
+    // `tope` = [mín, máx] del motor: el rango se ensancha hasta ahí para no recortar valores del archivo.
+    const spin = (anadir, titulo, subtitulo, min, max, paso, valor, digitos, alCambiar, tope = null) => {
+        if (tope) {
+            min = Math.max(tope[0], Math.min(min, valor));
+            max = Math.min(tope[1], Math.max(max, valor));
+        }
+        const fila = new Adw.SpinRow({
+            title: titulo, subtitle: subtitulo ?? '', digits: digitos === 0 ? 0 : 4,
+            adjustment: new Gtk.Adjustment({lower: min, upper: max, step_increment: paso, page_increment: paso * 5}),
+        });
+        fila.value = Math.min(max, Math.max(min, valor));
+        let ultimo = fila.value;
+        fila.connect('notify::value', () => {
+            if (Math.abs(fila.value - ultimo) < 1e-9) return;
+            ultimo = fila.value;
+            alCambiar(fila.value);
+        });
+        anadir(fila);
+        return fila;
+    };
+
+    // Par [mín, máx] como dos filas; si se cruzan, se ajusta la otra.
+    const spinPar = (anadir, capa, tipo, clave, titMin, titMax, min, max, paso, digitos, valor, tope) => {
+        const redondeo = v => Math.round(v * 1e4) / 1e4;
+        const guardarPar = () => guarda.programar(ruta, capa, clave, [redondeo(a.value), redondeo(b.value)], tipo);
+        const a = spin(anadir, titMin, null, min, max, paso, valor[0], digitos, () => {
+            if (a.value > b.value) b.value = a.value;
+            guardarPar();
+        }, tope);
+        const b = spin(anadir, titMax, null, min, max, paso, valor[1], digitos, () => {
+            if (b.value < a.value) a.value = b.value;
+            guardarPar();
+        }, tope);
+    };
+
+    if (typeof cabecera.fondo === 'string' || cabecera.fondo === undefined)
+        filaColor(f => grupo.add(f), 'Color de fondo', cabecera.fondo ?? '#000000',
+            hex => guarda.programar(ruta, null, 'fondo', hex));
+    else
+        grupo.add(new Adw.ActionRow({title: 'Fondo', subtitle: 'Degradado: edítalo en el archivo'}));
+
+    capas.forEach((capa, i) => {
+        const v = capa.valores;
+        const tipo = capa.tipo;
+        const exp = new Adw.ExpanderRow({title: TIPOS[tipo] ?? (tipo || 'Capa')});
+        const anadir = f => exp.add_row(f);
+        const fijarValor = (clave, valor) => guarda.programar(ruta, i, clave, valor, tipo);
+        const entero = (clave, titulo, subtitulo, min, max, def) =>
+            spin(anadir, titulo, subtitulo, min, max, 1, num(v[clave], def), 0, x => fijarValor(clave, Math.round(x)));
+        const real = (clave, titulo, min, max, paso, digitos, def, tope = null) =>
+            spin(anadir, titulo, null, min, max, paso, num(v[clave], def), digitos,
+                x => fijarValor(clave, Math.round(x * 1e4) / 1e4), tope);
+        const color = (clave, titulo, def) =>
+            filaColor(anadir, titulo, typeof v[clave] === 'string' ? v[clave] : def, hex => fijarValor(clave, hex));
+        const pares = (clave, tMin, tMax, min, max, paso, digitos, def, tope = null) =>
+            spinPar(anadir, i, tipo, clave, tMin, tMax, min, max, paso, digitos, par(v[clave], def), tope);
+
+        if (tipo !== 'svg')
+            entero('fps', 'Fluidez (FPS)', 'Limitado por el FPS máximo global', 1, 60, FPS_DEFECTO[tipo] ?? 4);
+
+        if (tipo === 'estrellas') {
+            entero('cantidad', 'Cantidad', null, 0, 5000, 400);
+            color('color', 'Color', '#ffffff');
+            pares('brillo', 'Brillo mínimo', 'Brillo máximo', 0, 1, 0.01, 2, [0.25, 1.0]);
+            real('titilan', 'Proporción que titila', 0, 1, 0.01, 2, 0.15);
+            pares('periodo_titileo', 'Titileo más rápido (s)', 'Titileo más lento (s)', 0.1, 60, 0.1, 1, [2, 6], [0.1, 3600]);
+            pares('tamano', 'Tamaño mínimo', 'Tamaño máximo', 0.05, 64, 0.05, 2, [0.6, 1.8]);
+        } else if (tipo === 'onda') {
+            real('velocidad', 'Velocidad (ciclos/s)', -5, 5, 0.005, 3, 0.03, [-100, 100]);
+            real('amplitud', 'Amplitud', 0, 0.5, 0.005, 3, 0.02);
+            real('y', 'Altura', 0, 1, 0.01, 2, 0.83, [-1, 2]);
+            real('brillo_halo', 'Brillo del halo', 0, 1, 0.01, 2, 0.35);
+            const COLORES_LINEA = ['#22d3ee', '#a855f7'];
+            const lineas = Array.isArray(v.lineas)
+                ? v.lineas.filter(l => l && typeof l === 'object' && !Array.isArray(l)).map((l, k) => ({
+                    ...l,
+                    color: typeof l.color === 'string' ? l.color : (COLORES_LINEA[k] ?? '#ffffff'),
+                    grosor: num(l.grosor, 1.5),
+                })) : [];
+            lineas.forEach((l, k) => {
+                const guardarLineas = () => fijarValor('lineas', lineas.map(x => ({...x})));
+                filaColor(anadir, `Línea ${k + 1}: color`, l.color, hex => { l.color = hex; guardarLineas(); });
+                spin(anadir, `Línea ${k + 1}: grosor`, null, 0.1, 20, 0.1, l.grosor, 1,
+                    x => { l.grosor = Math.round(x * 1e4) / 1e4; guardarLineas(); });
+            });
+        } else if (tipo === 'polvo') {
+            entero('cantidad', 'Cantidad', null, 0, 5000, 150);
+            color('color', 'Color', '#ffffff');
+            pares('brillo', 'Brillo mínimo', 'Brillo máximo', 0, 1, 0.01, 2, [0.2, 0.8]);
+            pares('deriva', 'Velocidad mínima', 'Velocidad máxima', 0, 1, 0.001, 3, [0.002, 0.008], [0, 10]);
+            real('direccion', 'Dirección (grados)', -360, 360, 1, 0, 200, [-3600, 3600]);
+            pares('vaiven', 'Vaivén mínimo (px)', 'Vaivén máximo (px)', 0, 200, 0.5, 1, [2, 6]);
+            pares('periodo_vaiven', 'Periodo mínimo (s)', 'Periodo máximo (s)', 0.5, 600, 0.5, 1, [6, 14]);
+            pares('tamano', 'Tamaño mínimo', 'Tamaño máximo', 0.05, 64, 0.05, 2, [0.5, 1.5]);
+        } else if (tipo === 'ascii') {
+            const MODOS = ['campo', 'lluvia', 'vida', 'cerebro', 'hormiga', 'elemental', 'ciclico', 'reaccion', 'plasma', 'interferencia', 'toro', 'laberinto'];
+            const modo = MODOS.includes(v.modo) ? v.modo : 'campo';
+            const filaModo = new Adw.ComboRow({title: 'Modo', model: Gtk.StringList.new(['Campo (nubes)', 'Lluvia', 'Vida', 'Cerebro de Brian', 'Hormiga de Langton', 'Autómata elemental', 'Cíclico', 'Reacción-difusión', 'Plasma', 'Interferencia', 'Toro', 'Laberinto'])});
+            filaModo.set_selected(MODOS.indexOf(modo));
+            filaModo.connect('notify::selected', () => fijarValor('modo', MODOS[filaModo.get_selected()] ?? 'campo'));
+            anadir(filaModo);
+            entero('escala', 'Tamaño del carácter', 'Múltiplo de 8 px', 1, 8, 2);
+            color('color', 'Color', '#ffffff');
+            pares('brillo', 'Brillo mínimo', 'Brillo máximo', 0, 1, 0.01, 2, [0.15, 0.9]);
+            if (modo === 'campo') {
+                real('velocidad', 'Velocidad (pantalla/s)', 0, 1, 0.005, 3, 0.03, [0, 10]);
+                real('escala_ruido', 'Tamaño de las nubes (celdas)', 1, 100, 1, 0, 12, [1, 500]);
+                real('umbral', 'Umbral (por debajo, vacío)', 0, 1, 0.01, 2, 0.35);
+            } else if (modo === 'lluvia') {
+                real('densidad', 'Densidad de columnas', 0, 1, 0.01, 2, 0.25);
+                pares('velocidad', 'Velocidad mínima (celdas/s)', 'Velocidad máxima (celdas/s)', 0.1, 100, 0.1, 1, [3, 9], [0.1, 200]);
+                entero('estela', 'Longitud de la estela', 'Celdas', 2, 60, 14);
+                real('cambio', 'Cambio de carácter (s)', 0.05, 10, 0.05, 2, 0.6, [0.05, 60]);
+            }
+            // TODO: añadir aquí `else if (modo === '<modo>')` con los parámetros propios de cada modo nuevo.
+        } else if (tipo === 'svg') {
+            real('x', 'Posición X', -1, 2, 0.01, 2, 0.8);
+            real('y', 'Posición Y', -1, 2, 0.01, 2, 0.15);
+            real('ancho', 'Ancho', 0.001, 1, 0.001, 3, 0.08);
+        }
+        grupo.add(exp);
+    });
+    return grupo;
+}
+
+function construirPaginaEscenas(window) {
+    const pagina = new Adw.PreferencesPage({title: 'Escenas', icon_name: 'applications-graphics-symbolic'});
+    const guarda = new GuardaEscenas(window);
+    window.connect('close-request', () => { guarda.volcarTodo(); return false; });
+
+    const carpeta = carpetaEscenas();
+    const archivos = listarEscenas(carpeta);
+    if (archivos.length === 0) {
+        const g = new Adw.PreferencesGroup();
+        g.add(new Adw.ActionRow({title: 'No hay escenas', subtitle: `No se encontraron archivos .toml en ${carpeta}`}));
+        pagina.add(g);
+        return pagina;
+    }
+    for (const nombre of archivos) {
+        const ruta = GLib.build_filenamev([carpeta, nombre]);
+        try {
+            pagina.add(construirGrupoEscena(guarda, ruta, nombre, leerEscena(ruta)));
+        } catch (e) {
+            console.warn(`Lumen: no se pudo leer la escena ${nombre}: ${e.message}`);
+            const g = new Adw.PreferencesGroup({title: nombre});
+            g.add(new Adw.ActionRow({title: 'No se pudo leer la escena', subtitle: e.message}));
+            pagina.add(g);
+        }
+    }
+    return pagina;
 }
 
 export default class LumenPreferences extends ExtensionPreferences {
@@ -145,5 +408,6 @@ export default class LumenPreferences extends ExtensionPreferences {
         pagina.add(grupoAcc);
 
         window.add(pagina);
+        window.add(construirPaginaEscenas(window));
     }
 }

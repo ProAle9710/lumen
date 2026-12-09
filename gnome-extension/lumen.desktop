@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen
+Comment=Opciones del fondo animado
+Exec=gnome-extensions prefs lumen@darkware
+Icon=lumen
+Categories=Settings;DesktopSettings;GNOME;GTK;
+Keywords=fondo;wallpaper;animado;lumen;
+StartupNotify=true

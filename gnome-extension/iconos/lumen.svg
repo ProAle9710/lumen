@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="fondo" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a1f2b"/>
+      <stop offset="1" stop-color="#07090d"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#fondo)"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <circle cx="60" cy="56" r="30" fill="url(#halo)"/>
+  <!-- destello de cuatro puntas -->
+  <path d="M60 30 C61.6 48 64 52.4 82 56 C64 59.6 61.6 64 60 82 C58.4 64 56 59.6 38 56 C56 52.4 58.4 48 60 30 Z" fill="#ffffff"/>
+  <!-- estrellas pequeñas -->
+  <circle cx="88" cy="34" r="2.6" fill="#ffffff" fill-opacity="0.85"/>
+  <circle cx="34" cy="84" r="1.8" fill="#ffffff" fill-opacity="0.55"/>
+  <circle cx="94" cy="76" r="1.4" fill="#ffffff" fill-opacity="0.4"/>
+  <!-- cursor de terminal -->
+  <rect x="76" y="94" width="16" height="5" rx="1" fill="#ffffff" fill-opacity="0.9"/>
+</svg>
