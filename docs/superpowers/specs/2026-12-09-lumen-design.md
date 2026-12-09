@@ -121,6 +121,8 @@ color = "#ffffff"
 brillo = [0.2, 0.8]
 deriva = [0.002, 0.008]         # fracción de pantalla por segundo
 direccion = 200                 # grados
+vaiven = [2.0, 6.0]             # opcional: amplitud (px) del vaivén perpendicular
+periodo_vaiven = [6.0, 14.0]    # opcional: periodo (s) del vaivén
 fps = 6
 ```
 
@@ -208,5 +210,5 @@ Mismo mecanismo probado por Hanabi (ver `~/.local/share/gnome-shell/extensions/h
 
 ## 12. Cambios del usuario tras la prueba en vivo (2026-12-09)
 
-- **La ventana del motor no se oculta**: el usuario quiere que `lumen-renderer` aparezca en Alt-Tab, la vista general y el dock, y que el fondo animado se vea en todas partes. Se quitan los overrides de ocultación de la extensión.
+- ~~**La ventana del motor no se oculta**~~ *(revertido el mismo día: salía como «Unknown» en el dock; el usuario pidió ocultarla del todo. Se restauran los overrides de ocultación)*: el usuario quiere que `lumen-renderer` aparezca en Alt-Tab, la vista general y el dock, y que el fondo animado se vea en todas partes. Se quitan los overrides de ocultación de la extensión.
 - **Pausa solo cuando el fondo no se ve**: `pausar_con_foco = false` por defecto. Se pausa cuando una ventana cubre el monitor (pantalla completa, maximizada o sin bordes a pantalla completa) o con la pantalla bloqueada. En la vista general y en el cajón de apps el fondo sigue animado.
