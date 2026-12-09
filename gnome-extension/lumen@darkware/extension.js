@@ -712,7 +712,12 @@ export default class LumenExtension extends Extension {
         try {
             for (const a of this._todosActores?.() ?? []) {
                 const w = a.meta_window;
-                if (!esRenderer(w) || w.minimized) continue;
+                if (!esRenderer(w)) continue;
+                // Tras iniciar sesión la señal 'map' puede no llegar para el motor: gestionarla
+                // y enganchar los clones aquí también, o el fondo se queda estático.
+                this._gestionar?.(w);
+                for (const c of this._capas ?? []) c.intentar();
+                if (w.minimized) continue;
                 console.warn(`Lumen: la ventana del motor no estaba minimizada (${momento}); minimizada`);
                 w.minimize();
             }
