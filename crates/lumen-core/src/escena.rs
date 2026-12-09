@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
+#[serde(try_from = "FondoCrudo")]
 pub enum Fondo {
     Color(Color),
     Degradado {
@@ -12,6 +12,33 @@ pub enum Fondo {
         #[serde(default)]
         angulo: f32,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FondoCrudo {
+    Texto(String),
+    Tabla {
+        de: String,
+        a: String,
+        #[serde(default)]
+        angulo: f32,
+    },
+}
+
+impl TryFrom<FondoCrudo> for Fondo {
+    type Error = String;
+
+    fn try_from(c: FondoCrudo) -> Result<Self, String> {
+        Ok(match c {
+            FondoCrudo::Texto(s) => Fondo::Color(s.parse()?),
+            FondoCrudo::Tabla { de, a, angulo } => Fondo::Degradado {
+                de: de.parse()?,
+                a: a.parse()?,
+                angulo,
+            },
+        })
+    }
 }
 
 /// Cada capa interpreta sus `params` en su constructor; así un tipo
@@ -39,13 +66,22 @@ struct Crudo {
     capa: Vec<CapaDef>,
 }
 
-const NEGRO: Color = Color { r: 0, g: 0, b: 0, a: 255 };
+const NEGRO: Color = Color {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 255,
+};
 
 impl Escena {
     pub fn desde_str(s: &str) -> Result<Escena, String> {
+        Self::desde_str_con(s, "sin nombre")
+    }
+
+    fn desde_str_con(s: &str, nombre_defecto: &str) -> Result<Escena, String> {
         let crudo: Crudo = toml::from_str(s).map_err(|e| e.to_string())?;
         Ok(Escena {
-            nombre: crudo.nombre.unwrap_or_else(|| "sin nombre".to_string()),
+            nombre: crudo.nombre.unwrap_or_else(|| nombre_defecto.to_string()),
             fondo: crudo.fondo.unwrap_or(Fondo::Color(NEGRO)),
             capas: crudo.capa,
             avisos: Vec::new(),
@@ -55,13 +91,11 @@ impl Escena {
     pub fn cargar(ruta: &Path) -> Result<Escena, String> {
         let s = std::fs::read_to_string(ruta)
             .map_err(|e| format!("no se pudo leer {}: {e}", ruta.display()))?;
-        let mut esc = Escena::desde_str(&s).map_err(|e| format!("{}: {e}", ruta.display()))?;
-        if !s.lines().any(|l| l.trim_start().starts_with("nombre")) {
-            if let Some(stem) = ruta.file_stem() {
-                esc.nombre = stem.to_string_lossy().into_owned();
-            }
-        }
-        Ok(esc)
+        let stem = ruta
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "sin nombre".to_string());
+        Self::desde_str_con(&s, &stem).map_err(|e| format!("{}: {e}", ruta.display()))
     }
 }
 
@@ -128,15 +162,18 @@ fps = 6
 
     #[test]
     fn fondo_degradado() {
-        let e = Escena::desde_str(
-            "fondo = { de = \"#000\", a = \"#050510\", angulo = 90 }\n",
-        )
-        .unwrap();
+        let e =
+            Escena::desde_str("fondo = { de = \"#000\", a = \"#050510\", angulo = 90 }\n").unwrap();
         assert_eq!(
             e.fondo,
             Fondo::Degradado {
                 de: NEGRO,
-                a: Color { r: 5, g: 5, b: 0x10, a: 255 },
+                a: Color {
+                    r: 5,
+                    g: 5,
+                    b: 0x10,
+                    a: 255
+                },
                 angulo: 90.0
             }
         );
@@ -152,9 +189,35 @@ fps = 6
     fn sin_capas_es_valida() {
         let e = Escena::desde_str("fondo = \"#102030\"\n").unwrap();
         assert!(e.capas.is_empty());
-        assert_eq!(e.fondo, Fondo::Color(Color { r: 0x10, g: 0x20, b: 0x30, a: 255 }));
+        assert_eq!(
+            e.fondo,
+            Fondo::Color(Color {
+                r: 0x10,
+                g: 0x20,
+                b: 0x30,
+                a: 255
+            })
+        );
         let vacia = Escena::desde_str("").unwrap();
         assert_eq!(vacia.fondo, Fondo::Color(NEGRO));
+    }
+
+    #[test]
+    fn color_malo_en_fondo_da_su_mensaje() {
+        let err = Escena::desde_str("fondo = \"#zzz\"\n").unwrap_err();
+        assert!(err.contains("color inválido"), "{err}");
+        let err = Escena::desde_str("fondo = { de = \"#000\", a = \"rojo\" }\n").unwrap_err();
+        assert!(err.contains("color inválido"), "{err}");
+    }
+
+    #[test]
+    fn clave_nombre_largo_no_cuenta_como_nombre() {
+        let dir = std::env::temp_dir().join(format!("lumen-escena2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ruta = dir.join("foo.toml");
+        std::fs::write(&ruta, "nombre_largo = \"x\"\n").unwrap();
+        assert_eq!(Escena::cargar(&ruta).unwrap().nombre, "foo");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

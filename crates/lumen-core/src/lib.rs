@@ -5,5 +5,5 @@ pub mod geom;
 
 pub use color::Color;
 pub use config::{Config, Orden};
-pub use geom::{fusionar, Rect};
 pub use escena::{CapaDef, Escena, Fondo};
+pub use geom::{fusionar, Rect};

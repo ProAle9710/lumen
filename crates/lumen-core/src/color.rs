@@ -19,11 +19,30 @@ impl FromStr for Color {
             return Err(err());
         }
         let par = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).map_err(|_| err());
-        let dig = |i: usize| u8::from_str_radix(&h[i..i + 1], 16).map(|v| v * 17).map_err(|_| err());
+        let dig = |i: usize| {
+            u8::from_str_radix(&h[i..i + 1], 16)
+                .map(|v| v * 17)
+                .map_err(|_| err())
+        };
         match h.len() {
-            3 => Ok(Color { r: dig(0)?, g: dig(1)?, b: dig(2)?, a: 255 }),
-            6 => Ok(Color { r: par(0)?, g: par(2)?, b: par(4)?, a: 255 }),
-            8 => Ok(Color { r: par(0)?, g: par(2)?, b: par(4)?, a: par(6)? }),
+            3 => Ok(Color {
+                r: dig(0)?,
+                g: dig(1)?,
+                b: dig(2)?,
+                a: 255,
+            }),
+            6 => Ok(Color {
+                r: par(0)?,
+                g: par(2)?,
+                b: par(4)?,
+                a: 255,
+            }),
+            8 => Ok(Color {
+                r: par(0)?,
+                g: par(2)?,
+                b: par(4)?,
+                a: par(6)?,
+            }),
             _ => Err(err()),
         }
     }
@@ -42,9 +61,33 @@ mod tests {
 
     #[test]
     fn color_formatos() {
-        assert_eq!("#fff".parse::<Color>().unwrap(), Color { r: 255, g: 255, b: 255, a: 255 });
-        assert_eq!("#22d3ee".parse::<Color>().unwrap(), Color { r: 0x22, g: 0xd3, b: 0xee, a: 255 });
-        assert_eq!("#22d3ee80".parse::<Color>().unwrap(), Color { r: 0x22, g: 0xd3, b: 0xee, a: 0x80 });
+        assert_eq!(
+            "#fff".parse::<Color>().unwrap(),
+            Color {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            }
+        );
+        assert_eq!(
+            "#22d3ee".parse::<Color>().unwrap(),
+            Color {
+                r: 0x22,
+                g: 0xd3,
+                b: 0xee,
+                a: 255
+            }
+        );
+        assert_eq!(
+            "#22d3ee80".parse::<Color>().unwrap(),
+            Color {
+                r: 0x22,
+                g: 0xd3,
+                b: 0xee,
+                a: 0x80
+            }
+        );
         assert!("rojo".parse::<Color>().is_err());
         assert!("#12".parse::<Color>().is_err());
         assert!("#ggg".parse::<Color>().is_err());
