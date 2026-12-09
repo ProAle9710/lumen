@@ -1,5 +1,6 @@
 // Subconjunto plano de TOML (clave = valor) para config.toml de Lumen.
 // Todo lo que haya desde la primera cabecera de tabla ([monitores]...) se conserva literal.
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 const RE_TABLA = /^\s*\[/;
@@ -10,8 +11,13 @@ export function flotante(n) {
     return {__flotante: n};
 }
 
+const MAX_BYTES = 64 * 1024;
+
 function leerTexto(path) {
     try {
+        const info = Gio.File.new_for_path(path).query_info('standard::type,standard::size', Gio.FileQueryInfoFlags.NONE, null);
+        if (info.get_file_type() !== Gio.FileType.REGULAR || info.get_size() > MAX_BYTES) return '';
+
         const [ok, bytes] = GLib.file_get_contents(path);
         return ok ? new TextDecoder().decode(bytes) : '';
     } catch (e) {

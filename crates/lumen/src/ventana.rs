@@ -295,9 +295,11 @@ impl ApplicationHandler<Evento> for App {
 }
 
 pub fn ejecutar() -> Result<(), String> {
-    let ruta_cfg = std::env::var_os("HOME")
-        .map(|h| Path::new(&h).join(".config/lumen/config.toml"))
-        .ok_or("$HOME no está definido")?;
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(x) => Path::new(&x).to_path_buf(),
+        None => Path::new(&std::env::var_os("HOME").ok_or("$HOME no está definido")?).join(".config"),
+    };
+    let ruta_cfg = base.join("lumen/config.toml");
     let (cfg, avisos) = Config::cargar(&ruta_cfg);
     for a in avisos {
         eprintln!("lumen: {a}");

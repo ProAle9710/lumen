@@ -5,13 +5,10 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
-import Shell from 'gi://Shell';
 
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Background from 'resource:///org/gnome/shell/ui/background.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as Workspace from 'resource:///org/gnome/shell/ui/workspace.js';
-import * as WorkspaceThumbnail from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
 
 import {leer} from './toml.js';
 
@@ -39,17 +36,23 @@ function expandir(ruta) {
     return ruta;
 }
 
+// $XDG_CONFIG_HOME/lumen/config.toml, o ~/.config/lumen/config.toml (GLib aplica ese respaldo;
+// el motor hace lo mismo en ventana.rs).
+function rutaConfig() {
+    return GLib.build_filenamev([GLib.get_user_config_dir(), 'lumen', 'config.toml']);
+}
+
 function leerConfig() {
     let c = {};
     try {
-        c = leer(GLib.build_filenamev([GLib.get_user_config_dir(), 'lumen', 'config.toml']));
+        c = leer(rutaConfig());
     } catch (e) {
         console.warn(`Lumen: no se pudo leer config.toml, uso valores por defecto: ${e.message}`);
     }
     const bool = (v, d) => typeof v === 'boolean' ? v : d;
     return {
         binario: expandir(typeof c.binario === 'string' && c.binario ? c.binario : '~/.local/bin/lumen'),
-        pausarConFoco: bool(c.pausar_con_foco, true),
+        pausarConFoco: bool(c.pausar_con_foco, false),
         pausarMaximizada: bool(c.pausar_maximizada, true),
     };
 }
@@ -84,6 +87,14 @@ class Motor {
             return;
         }
         this._lanzar();
+    }
+
+    /** Cambia de binario: para el motor actual y arranca el nuevo cuando el viejo haya salido. */
+    reiniciar(binario) {
+        this.detener();
+        this._binario = binario;
+        this._fallos = 0;
+        this.iniciar();
     }
 
     _lanzar() {
@@ -157,14 +168,16 @@ class Motor {
             if (ok) {
                 this._enviado = pausa;
                 this._intentarEnviar(0); // por si cambió mientras tanto
-            } else if (n < MAX_REINTENTOS_SOCKET) {
-                this._socketRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, REINTENTO_SOCKET_MS, () => {
+            } else {
+                if (n === MAX_REINTENTOS_SOCKET)
+                    console.warn('Lumen: el socket de control no responde; sigo reintentando mientras el motor viva');
+                // Espera creciente 0,5 s .. 8 s mientras el proceso siga vivo.
+                const espera = Math.min(8000, REINTENTO_SOCKET_MS * 2 ** Math.min(n, 4));
+                this._socketRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, espera, () => {
                     this._socketRetryId = 0;
-                    this._intentarEnviar(n + 1);
+                    this._intentarEnviar(Math.min(n + 1, MAX_REINTENTOS_SOCKET + 1));
                     return GLib.SOURCE_REMOVE;
                 });
-            } else {
-                console.warn('Lumen: no se pudo contactar con el socket de control');
             }
         });
     }
@@ -374,7 +387,10 @@ class Pausa {
     }
 
     _debePausar() {
-        if (Main.overview.visible || Main.sessionMode.currentMode === 'unlock-dialog') return false;
+        // Pantalla bloqueada: el fondo no se ve.
+        if (Main.sessionMode.currentMode === 'unlock-dialog') return true;
+        // Vista general y cajón de apps: el fondo se ve, nunca se pausa.
+        if (Main.overview.visible) return false;
         if (this._config.pausarConFoco) {
             const f = global.display.focus_window;
             if (f && !esRenderer(f) && f.appears_focused && !f.minimized && !f.skip_taskbar &&
@@ -399,6 +415,10 @@ class Pausa {
         if (p === this._ultimo) return;
         this._ultimo = p;
         this._motor.fijarPausa(p);
+    }
+
+    recalcular() {
+        this._programar();
     }
 
     destruir() {
@@ -443,10 +463,10 @@ export default class LumenExtension extends Extension {
         this._wmSenales = [];
         this._startupId = 0;
 
-        const orig = Shell.Global.prototype.get_window_actors;
-        this._todosActores = () => orig.call(global);
+        this._todosActores = () => global.get_window_actors();
 
         this._instalarOverrides();
+        this._vigilarConfig();
         this._wmSenales.push([global.window_manager,
             global.window_manager.connect_after('map', (_wm, actor) => this._alMapear(actor))]);
         for (const a of this._todosActores()) this._gestionar(a.meta_window);
@@ -477,6 +497,7 @@ export default class LumenExtension extends Extension {
                 if (this._startupId) Main.layoutManager.disconnect(this._startupId);
                 this._startupId = 0;
             });
+            paso('config', () => this._dejarDeVigilarConfig());
             paso('pausa', () => this._pausa?.destruir());
             this._pausa = null;
             paso('motor', () => this._motor?.detener());
@@ -501,10 +522,53 @@ export default class LumenExtension extends Extension {
         }
     }
 
+    _vigilarConfig() {
+        this._cfgTimeoutId = 0;
+        this._cfgMonitor = null;
+        this._cfgSenalId = 0;
+        try {
+            this._cfgMonitor = Gio.File.new_for_path(rutaConfig()).monitor_file(Gio.FileMonitorFlags.NONE, null);
+            this._cfgSenalId = this._cfgMonitor.connect('changed', () => {
+                if (this._cfgTimeoutId) GLib.source_remove(this._cfgTimeoutId);
+                this._cfgTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+                    this._cfgTimeoutId = 0;
+                    this._recargarConfig();
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
+        } catch (e) {
+            console.warn(`Lumen: no se pudo vigilar config.toml: ${e.message}`);
+        }
+    }
+
+    _dejarDeVigilarConfig() {
+        if (this._cfgTimeoutId) { GLib.source_remove(this._cfgTimeoutId); this._cfgTimeoutId = 0; }
+        if (this._cfgMonitor) {
+            if (this._cfgSenalId) this._cfgMonitor.disconnect(this._cfgSenalId);
+            this._cfgMonitor.cancel();
+        }
+        this._cfgMonitor = null;
+        this._cfgSenalId = 0;
+    }
+
+    _recargarConfig() {
+        if (!this._activa || !this._config) return;
+        const nueva = leerConfig();
+        const cambioBin = nueva.binario !== this._config.binario;
+        Object.assign(this._config, nueva); // Pausa comparte este objeto
+        this._pausa?.recalcular();
+        if (cambioBin) {
+            console.log(`Lumen: binario cambiado a ${nueva.binario}; reinicio el motor`);
+            this._motor?.reiniciar(nueva.binario);
+        }
+    }
+
     /** Devuelve 'activo', 'habilitado' o null. */
     _estadoHanabi() {
         try {
-            if (Main.extensionManager.lookup(HANABI)?.state === EXTENSION_ACTIVA) return 'activo';
+            const ext = Main.extensionManager.lookup(HANABI);
+            if (!ext) return null; // no instalada
+            if (ext.state === EXTENSION_ACTIVA) return 'activo';
             if (global.settings.get_strv('enabled-extensions').includes(HANABI)) return 'habilitado';
         } catch (_e) { /* ignorar */ }
         return null;
@@ -522,7 +586,10 @@ export default class LumenExtension extends Extension {
         return indice === Main.layoutManager.primaryIndex;
     }
 
-    // --- ventana del motor: minimizada y sin foco ---
+    // --- ventana del motor ---
+    // Se mantiene minimizada para que no tape el escritorio. Un Clutter.Clone de su actor
+    // sigue pintando aunque la ventana esté minimizada (comprobado en vivo; mismo mecanismo
+    // que Hanabi), así que el clon necesita la ventana existente pero no visible.
     _alMapear(actor) {
         const w = actor.meta_window;
         if (w) this._gestionar(w);
@@ -564,42 +631,7 @@ export default class LumenExtension extends Extension {
                 return actor;
             };
         });
-        inj.overrideMethod(Shell.Global.prototype, 'get_window_actors', orig => {
-            return function () {
-                return orig.call(this).filter(a => !esRenderer(a.meta_window));
-            };
-        });
-        for (const proto of [Workspace.Workspace.prototype, WorkspaceThumbnail.WorkspaceThumbnail.prototype]) {
-            inj.overrideMethod(proto, '_isOverviewWindow', orig => {
-                return function (window) {
-                    return esRenderer(window) ? false : orig.call(this, window);
-                };
-            });
-        }
-        inj.overrideMethod(Meta.Display.prototype, 'get_tab_list', orig => {
-            return function (type, workspace) {
-                return orig.call(this, type, workspace).filter(w => !esRenderer(w));
-            };
-        });
-        inj.overrideMethod(Shell.WindowTracker.prototype, 'get_window_app', orig => {
-            return function (window) {
-                return esRenderer(window) ? null : orig.call(this, window);
-            };
-        });
-        inj.overrideMethod(Shell.App.prototype, 'get_windows', orig => {
-            return function () {
-                return orig.call(this).filter(w => !esRenderer(w));
-            };
-        });
-        inj.overrideMethod(Shell.App.prototype, 'get_n_windows', _orig => {
-            return function () {
-                return this.get_windows().length;
-            };
-        });
-        inj.overrideMethod(Shell.AppSystem.prototype, 'get_running', orig => {
-            return function () {
-                return orig.call(this).filter(app => app.get_n_windows() > 0);
-            };
-        });
+        // La ventana del motor NO se oculta (decisión del usuario, spec §12): se ve en Alt-Tab,
+        // vista general y dock. Solo se muestra además, clonada, como fondo.
     }
 }

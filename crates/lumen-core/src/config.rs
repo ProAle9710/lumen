@@ -27,7 +27,7 @@ impl Default for Config {
             fps_max: 10,
             rotar_cada: 10,
             orden: Orden::Alfabetico,
-            pausar_con_foco: true,
+            pausar_con_foco: false,
             pausar_maximizada: true,
             escala: 1.0,
             binario: exp("~/.local/bin/lumen"),
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(c.fps_max, 10);
         assert_eq!(c.rotar_cada, 10);
         assert_eq!(c.orden, Orden::Alfabetico);
-        assert!(c.pausar_con_foco && c.pausar_maximizada);
+        assert!(!c.pausar_con_foco && c.pausar_maximizada);
         assert_eq!(c.escala, 1.0);
     }
 
