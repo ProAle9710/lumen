@@ -1,0 +1,13 @@
+nombre = "Estrellas"
+fondo = "#000000"
+
+[[capa]]
+tipo = "estrellas"
+cantidad = 260
+tamano = [0.6, 1.8]
+color = "#ffffff"
+brillo = [0.3, 1.0]
+titilan = 0.15
+periodo_titileo = [3.0, 8.0]
+fps = 4
+reordenar_cada = 300

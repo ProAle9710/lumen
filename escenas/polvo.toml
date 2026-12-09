@@ -1,0 +1,12 @@
+nombre = "Polvo"
+fondo = "#000000"
+
+[[capa]]
+tipo = "polvo"
+cantidad = 90
+tamano = [0.6, 1.6]
+color = "#ffffff"
+brillo = [0.3, 0.9]
+deriva = [0.002, 0.008]
+direccion = 200
+fps = 6

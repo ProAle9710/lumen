@@ -42,6 +42,14 @@ function rutaConfig() {
     return GLib.build_filenamev([GLib.get_user_config_dir(), 'lumen', 'config.toml']);
 }
 
+// Tamaño físico (px de superficie) del monitor principal: geometría lógica × escala.
+function tamanoPrincipal() {
+    const i = Main.layoutManager.primaryIndex;
+    const g = global.display.get_monitor_geometry(i);
+    const e = global.display.get_monitor_scale(i) || 1;
+    return `${Math.round(g.width * e)}x${Math.round(g.height * e)}`;
+}
+
 function leerConfig() {
     let c = {};
     try {
@@ -61,8 +69,9 @@ function leerConfig() {
 // Motor: proceso hijo con reinicio con espera creciente + envío de órdenes.
 // ---------------------------------------------------------------------------
 class Motor {
-    constructor(binario) {
+    constructor(binario, tamano) {
         this._binario = binario;
+        this._tamano = tamano;       // 'WxH' físico del monitor principal
         this._proc = null;
         this._parado = false;
         this._fallos = 0;
@@ -103,7 +112,7 @@ class Motor {
         const t0 = GLib.get_monotonic_time();
         let proc;
         try {
-            proc = Gio.Subprocess.new([this._binario], Gio.SubprocessFlags.NONE);
+            proc = Gio.Subprocess.new([this._binario, '--monitor', this._tamano], Gio.SubprocessFlags.NONE);
         } catch (e) {
             console.error(`Lumen: no se pudo lanzar ${this._binario}: ${e.message}`);
             this._tras_salida(0);
@@ -142,6 +151,15 @@ class Motor {
         this._reintentoId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, espera, () => {
             this._lanzar();
             return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    /** Informa al motor del tamaño físico del monitor principal (`tamano WxH`). */
+    fijarTamano(tamano) {
+        if (tamano === this._tamano) return;
+        this._tamano = tamano; // un relanzamiento ya usa el valor nuevo con --monitor
+        if (this._proc) this._orden(`tamano ${tamano}`, ok => {
+            if (!ok) console.warn('Lumen: no se pudo enviar el tamaño del monitor');
         });
     }
 
@@ -471,8 +489,11 @@ export default class LumenExtension extends Extension {
             global.window_manager.connect_after('map', (_wm, actor) => this._alMapear(actor))]);
         for (const a of this._todosActores()) this._gestionar(a.meta_window);
 
-        this._motor = new Motor(this._config.binario);
+        this._motor = new Motor(this._config.binario, tamanoPrincipal());
         this._pausa = new Pausa(this._config, this._motor);
+        this._monitoresId = Main.layoutManager.connect('monitors-changed', () => {
+            this._motor?.fijarTamano(tamanoPrincipal()); // el clon sigue en FILL
+        });
 
         if (Main.layoutManager._startingUp) {
             this._startupId = Main.layoutManager.connect('startup-complete', () => {
@@ -496,6 +517,10 @@ export default class LumenExtension extends Extension {
             paso('startup', () => {
                 if (this._startupId) Main.layoutManager.disconnect(this._startupId);
                 this._startupId = 0;
+            });
+            paso('monitores', () => {
+                if (this._monitoresId) Main.layoutManager.disconnect(this._monitoresId);
+                this._monitoresId = 0;
             });
             paso('config', () => this._dejarDeVigilarConfig());
             paso('pausa', () => this._pausa?.destruir());

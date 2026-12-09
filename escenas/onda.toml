@@ -1,0 +1,12 @@
+nombre = "Onda"
+fondo = "#000000"
+
+[[capa]]
+tipo = "onda"
+lineas = [ { color = "#22d3ee", grosor = 1.8 }, { color = "#a855f7", grosor = 1.5 } ]
+y = 0.83
+amplitud = 0.045
+longitud = [0.8, 1.8]
+velocidad = 0.02
+brillo_halo = 0.5
+fps = 10
