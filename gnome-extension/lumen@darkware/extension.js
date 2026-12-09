@@ -72,6 +72,7 @@ function leerConfig() {
         binario: expandir(typeof c.binario === 'string' && c.binario ? c.binario : '~/.local/bin/lumen'),
         pausarConFoco: bool(c.pausar_con_foco, false),
         pausarMaximizada: bool(c.pausar_maximizada, true),
+        pausarAhorro: bool(c.pausar_ahorro, true),
     };
 }
 
@@ -398,7 +399,33 @@ class Pausa {
         this._conectar(Main.overview, 'showing');
         this._conectar(Main.overview, 'hidden');
         this._conectar(Main.sessionMode, 'updated');
+        this._vigilarEnergia();
         this._programar();
+    }
+
+    // Plan de energía (power-profiles-daemon): en «ahorro» el fondo se congela.
+    _vigilarEnergia() {
+        this._perfil = null;
+        this._energia = null;
+        this._energiaId = 0;
+        this._cancelar = new Gio.Cancellable();
+        Gio.DBusProxy.new_for_bus(Gio.BusType.SYSTEM, Gio.DBusProxyFlags.NONE, null,
+            'org.freedesktop.UPower.PowerProfiles', '/org/freedesktop/UPower/PowerProfiles',
+            'org.freedesktop.UPower.PowerProfiles', this._cancelar, (_o, res) => {
+                try {
+                    this._energia = Gio.DBusProxy.new_for_bus_finish(res);
+                } catch (e) {
+                    if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        console.warn(`Lumen: no se pudo leer el plan de energía: ${e.message}`);
+                    return;
+                }
+                const leerPerfil = () => {
+                    this._perfil = this._energia?.get_cached_property('ActiveProfile')?.unpack() ?? null;
+                    this._programar();
+                };
+                this._energiaId = this._energia.connect('g-properties-changed', leerPerfil);
+                leerPerfil();
+            });
     }
 
     _seguirFoco() {
@@ -429,8 +456,13 @@ class Pausa {
         if (pausadoManual) return true;
         // Pantalla bloqueada: el fondo no se ve.
         if (Main.sessionMode.currentMode === 'unlock-dialog') return true;
+        // Plan de energía «ahorro»: no gastar batería en el fondo.
+        if (this._config.pausarAhorro && this._perfil === 'power-saver') return true;
         // Vista general y cajón de apps: el fondo se ve, nunca se pausa.
         if (Main.overview.visible) return false;
+        // Algo a pantalla completa en el monitor principal (juegos incluidos, aunque su
+        // ventana no sea «normal» o no salga en la barra): el fondo no se ve.
+        if (global.display.get_monitor_in_fullscreen(Main.layoutManager.primaryIndex)) return true;
         if (this._config.pausarConFoco) {
             const f = global.display.focus_window;
             if (f && !esRenderer(f) && f.appears_focused && !f.minimized && !f.skip_taskbar &&
@@ -468,6 +500,10 @@ class Pausa {
 
     destruir() {
         if (this._idleId) { GLib.source_remove(this._idleId); this._idleId = 0; }
+        this._cancelar?.cancel();
+        if (this._energia && this._energiaId) this._energia.disconnect(this._energiaId);
+        this._energia = null;
+        this._energiaId = 0;
         for (const [obj, id] of this._senales) {
             try { obj.disconnect(id); } catch (_e) { /* ya desconectada */ }
         }

@@ -392,6 +392,7 @@ export default class LumenPreferences extends ExtensionPreferences {
         };
         interruptor('Pausar con ventana con foco', 'pausar_con_foco', false);
         interruptor('Pausar con ventana maximizada o en pantalla completa', 'pausar_maximizada', true);
+        interruptor('Pausar en modo ahorro de energía', 'pausar_ahorro', true);
 
         spin('Escala de render', '1.0 = resolución nativa', 0.25, 1.0, 0.05, num(cfg.escala, 1.0), 2,
             v => guardar({escala: flotante(Math.round(v * 100) / 100)}));
