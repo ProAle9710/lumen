@@ -15,7 +15,7 @@
 - Sin WebView ni contexto GPU propio (nada de OpenGL/Vulkan/wgpu en el proceso `lumen`): render CPU con `tiny-skia`, presentación con `softbuffer`.
 - Windows fuera de esta fase; `lumen-core` no usa nada específico de Linux. Lo de plataforma va en el binario tras `#[cfg(target_os = "linux")]`.
 - Rutas: binario `~/.local/bin/lumen`; extensión `~/.local/share/gnome-shell/extensions/lumen@darkware/`; escenas de ejemplo `~/.local/share/lumen/escenas/`; config `~/.config/lumen/config.toml`; socket `$XDG_RUNTIME_DIR/lumen.sock`; título de ventana `lumen-renderer`.
-- Config por defecto: `carpeta = "~/.local/share/lumen/escenas"`, `fps_max = 10`, `rotar_cada = 10` (min, 0 = nunca), `orden = "alfabetico"` (`"aleatorio"`), `pausar_con_foco = true`, `pausar_maximizada = true`, `escala = 1.0`, `binario = "~/.local/bin/lumen"`. Rangos: `fps_max` 1–60, `rotar_cada` 0–1440, `escala` 0.25–1.0; fuera de rango se ajusta y se avisa en el log.
+- Config por defecto: `carpeta = "~/.local/share/lumen/escenas"`, `fps_max = 10`, `rotar_cada = 10` (min, 0 = nunca), `orden = "alfabetico"` (`"aleatorio"`), `pausar_con_foco = false` (decisión del usuario, 2026-12-09), `pausar_maximizada = true`, `escala = 1.0`, `binario = "~/.local/bin/lumen"`. Rangos: `fps_max` 1–60, `rotar_cada` 0–1440, `escala` 0.25–1.0; fuera de rango se ajusta y se avisa en el log.
 - Fundido entre escenas: 1,5 s al `fps_max`.
 - Escena: claves y tipos de capa exactamente como en spec §7.3 (`nombre`, `fondo`, `[[capa]]` con `tipo` ∈ {`svg`,`estrellas`,`onda`,`polvo`}). Tipo desconocido → se ignora con aviso.
 - Si nada cambió en un tick: no se presenta nada. Sin `ControlFlow::Poll`.

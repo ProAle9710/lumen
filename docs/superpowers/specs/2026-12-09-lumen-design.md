@@ -146,7 +146,7 @@ carpeta = "~/Pictures/Lumen"     # escenas; por defecto la carpeta de ejemplo in
 fps_max = 10
 rotar_cada = 10                 # minutos
 orden = "alfabetico"            # o "aleatorio"
-pausar_con_foco = true
+pausar_con_foco = false        # decisión del usuario: solo pausar si el fondo no se ve
 pausar_maximizada = true
 escala = 1.0                    # factor de render (0.5 = media resolución, escalada)
 [monitores]                     # reservado para v2 (por monitor: escena/carpeta propia)
@@ -205,3 +205,8 @@ Mismo mecanismo probado por Hanabi (ver `~/.local/share/gnome-shell/extensions/h
 - Elección exacta de crates (versiones, `notify` para vigilar la carpeta, etc.) y estructura interna de `lumen-core`.
 - Ajuste fino de los parámetros de las tres escenas comparando con los vídeos (fotogramas de referencia: se pueden extraer con `ffmpeg -ss 2 -i … -frames:v 1`).
 - Después de v1: multimonitor activo; integrar Lumen en `live-wallpaper-auto` (apagar en ahorro de energía y juegos), en lugar de Hanabi; más tipos de capa.
+
+## 12. Cambios del usuario tras la prueba en vivo (2026-12-09)
+
+- **La ventana del motor no se oculta**: el usuario quiere que `lumen-renderer` aparezca en Alt-Tab, la vista general y el dock, y que el fondo animado se vea en todas partes. Se quitan los overrides de ocultación de la extensión.
+- **Pausa solo cuando el fondo no se ve**: `pausar_con_foco = false` por defecto. Se pausa cuando una ventana cubre el monitor (pantalla completa, maximizada o sin bordes a pantalla completa) o con la pantalla bloqueada. En la vista general y en el cajón de apps el fondo sigue animado.
