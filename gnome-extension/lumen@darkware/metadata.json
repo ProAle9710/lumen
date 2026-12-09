@@ -1,0 +1,7 @@
+{
+  "uuid": "lumen@darkware",
+  "name": "Lumen",
+  "description": "Fondo de escritorio animado y ligero: lanza el motor Lumen y muestra su ventana como fondo, con pausa automática.",
+  "shell-version": ["51"],
+  "url": ""
+}
