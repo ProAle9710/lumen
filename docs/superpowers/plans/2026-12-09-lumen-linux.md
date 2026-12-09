@@ -136,7 +136,7 @@ install.sh
       pub fn new(esc: &Escena, dir: &Path, ancho: u32, alto: u32, fps_max: u32, semilla: u64) -> Motor; // capas con error se omiten y se anotan en avisos()
       pub fn avisos(&self) -> &[String];
       pub fn proximo_tick(&self, t: f64) -> Option<f64>;
-      pub fn tick(&mut self, t: f64) -> Vec<Rect>;        // ya fusionados (max 32), recortados a pantalla
+      pub fn tick(&mut self, t: f64) -> Vec<Rect>;        // ya fusionados (max MAX_RECTS_TICK = 256), recortados a pantalla
       pub fn marco(&self) -> &tiny_skia::Pixmap;
       pub fn redimensionar(&mut self, ancho: u32, alto: u32); // el siguiente tick devuelve [rect_total()]
       pub fn rect_total(&self) -> Rect;
