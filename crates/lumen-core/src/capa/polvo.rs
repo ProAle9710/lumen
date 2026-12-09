@@ -8,6 +8,8 @@ use crate::geom::Rect;
 
 /// Holgura del rect sucio de cada partícula (borde antialias).
 const MARGEN: f32 = 2.0;
+/// Subdivisiones de píxel de la posición cuantizada (1/8 px).
+const SUB: i32 = 8;
 /// Lado de las celdas de la rejilla espacial (px).
 const CELDA: i32 = 64;
 
@@ -19,7 +21,14 @@ struct Particula {
     vy: f64,
     r: f32,
     alfa: u8,
-    /// Posición cuantizada (px enteros) y rect de lo último informado.
+    /// Dirección perpendicular unitaria a la deriva (eje del vaivén).
+    nx: f64,
+    ny: f64,
+    /// Amplitud (px), frecuencia angular (rad/s) y fase del vaivén.
+    amp: f64,
+    w: f64,
+    fase: f64,
+    /// Posición cuantizada (1/`SUB` px) de lo último informado.
     pos: Option<(i32, i32)>,
 }
 
@@ -50,6 +59,8 @@ impl Polvo {
                 "color",
                 "brillo",
                 "deriva",
+                "vaiven",
+                "periodo_vaiven",
                 "direccion",
                 "fps",
             ],
@@ -69,13 +80,15 @@ impl Polvo {
         )?;
         let brillo = rango2(p, "brillo", (0.2, 0.8), 0.0, 1.0, avisos);
         let deriva = rango2(p, "deriva", (0.002, 0.008), 0.0, 10.0, avisos);
+        let vaiven = rango2(p, "vaiven", (2.0, 6.0), 0.0, 200.0, avisos);
+        let periodo = rango2(p, "periodo_vaiven", (6.0, 14.0), 0.5, 600.0, avisos);
         let direccion = num_rango(p, "direccion", 200.0, -3600.0, 3600.0, avisos);
         let fps = entero_rango(p, "fps", 6, 1, 60, avisos) as u32;
 
         let cols = (ctx.ancho as i32 + CELDA - 1) / CELDA;
         let filas = (ctx.alto as i32 + CELDA - 1) / CELDA;
         let (ancho, alto) = (ctx.ancho as f64, ctx.alto as f64);
-        let margen = (tamano.1 * ctx.escala_px as f64).ceil() + MARGEN as f64 + 1.0;
+        let margen = ((tamano.1 + vaiven.1) * ctx.escala_px as f64).ceil() + MARGEN as f64 + 1.0;
         let (dw, dh) = (ancho + 2.0 * margen, alto + 2.0 * margen);
         let (dx, dy) = (direccion.to_radians().cos(), direccion.to_radians().sin());
         let mut rng = Rng::new(semilla_efectiva(ctx.semilla) ^ 0x901B0);
@@ -88,6 +101,11 @@ impl Polvo {
                     y0: rng.f64() * dh,
                     vx: v * dx,
                     vy: v * dy,
+                    nx: -dy,
+                    ny: dx,
+                    amp: rng.entre(vaiven.0, vaiven.1) * ctx.escala_px as f64,
+                    w: std::f64::consts::TAU / rng.entre(periodo.0, periodo.1),
+                    fase: rng.f64() * std::f64::consts::TAU,
                     r: (rng.entre(tamano.0, tamano.1) * ctx.escala_px as f64) as f32,
                     alfa: (rng.entre(brillo.0, brillo.1) * (col.a as f64 / 255.0) * 255.0)
                         .round()
@@ -124,7 +142,7 @@ impl Polvo {
         (t.max(0.0) * self.fps as f64 + 1e-6).floor() as i64
     }
 
-    /// Posición cuantizada (px enteros de pantalla) de la partícula en `t`.
+    /// Posición cuantizada (1/`SUB` px de pantalla) de la partícula en `t`.
     /// Es función pura de `t` cuantizado a la rejilla de ticks.
     fn posicion(&self, p: &Particula, t: f64) -> (i32, i32) {
         let t = self.indice(t) as f64 / self.fps as f64;
@@ -132,9 +150,12 @@ impl Polvo {
             self.ancho + 2.0 * self.margen,
             self.alto + 2.0 * self.margen,
         );
-        let x = (p.x0 + p.vx * t).rem_euclid(dw) - self.margen;
-        let y = (p.y0 + p.vy * t).rem_euclid(dh) - self.margen;
-        (x.round() as i32, y.round() as i32)
+        // El vaivén se suma tras envolver: no provoca saltos; `margen` lo cubre.
+        let off = p.amp * (p.w * t + p.fase).sin();
+        let x = (p.x0 + p.vx * t).rem_euclid(dw) - self.margen + off * p.nx;
+        let y = (p.y0 + p.vy * t).rem_euclid(dh) - self.margen + off * p.ny;
+        let q = SUB as f64;
+        ((x * q).round() as i32, (y * q).round() as i32)
     }
 }
 
@@ -144,7 +165,7 @@ impl Capa for Polvo {
         let moviendose = self
             .parts
             .iter()
-            .any(|p| p.alfa > 0 && (p.vx != 0.0 || p.vy != 0.0));
+            .any(|p| p.alfa > 0 && (p.vx != 0.0 || p.vy != 0.0 || p.amp != 0.0));
         moviendose.then(|| (self.indice(t) + 1) as f64 / self.fps as f64)
     }
 
@@ -159,9 +180,19 @@ impl Capa for Polvo {
             // Posición vieja y nueva por separado: si salta por el borde, no
             // se pide el rect que las une.
             if let Some((x, y)) = p.pos {
-                sucio.push(rect_circulo(x as f32, y as f32, p.r, MARGEN));
+                sucio.push(rect_circulo(
+                    x as f32 / SUB as f32,
+                    y as f32 / SUB as f32,
+                    p.r,
+                    MARGEN,
+                ));
             }
-            sucio.push(rect_circulo(nueva.0 as f32, nueva.1 as f32, p.r, MARGEN));
+            sucio.push(rect_circulo(
+                nueva.0 as f32 / SUB as f32,
+                nueva.1 as f32 / SUB as f32,
+                p.r,
+                MARGEN,
+            ));
             p.pos = Some(nueva);
         }
         self.parts = partes;
@@ -170,7 +201,7 @@ impl Capa for Polvo {
         }
         for (i, p) in self.parts.iter().enumerate() {
             let Some((x, y)) = p.pos else { continue };
-            let r = rect_circulo(x as f32, y as f32, p.r, MARGEN);
+            let r = rect_circulo(x as f32 / SUB as f32, y as f32 / SUB as f32, p.r, MARGEN);
             let (x0, x1, y0, y1) = self.celdas(&r);
             for fy in y0..=y1 {
                 for fx in x0..=x1 {
@@ -194,7 +225,7 @@ impl Capa for Polvo {
         for i in cand {
             let p = &self.parts[i as usize];
             let Some((x, y)) = p.pos else { continue };
-            let (cx, cy) = (x as f32, y as f32);
+            let (cx, cy) = (x as f32 / SUB as f32, y as f32 / SUB as f32);
             if p.alfa == 0
                 || rect_circulo(cx, cy, p.r, MARGEN)
                     .interseca(recorte)
@@ -215,5 +246,54 @@ impl Capa for Polvo {
 
     fn fps(&self) -> u32 {
         self.fps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn polvo(extra: &str) -> Polvo {
+        let e = crate::escena::Escena::desde_str(&format!(
+            "[[capa]]\ntipo = \"polvo\"\ncantidad = 40\nfps = 24\n{extra}"
+        ))
+        .unwrap();
+        let ctx = Contexto {
+            ancho: 640,
+            alto: 360,
+            escala_px: 1.0,
+            semilla: 1,
+        };
+        Polvo::nueva(&e.capas[0], &ctx, &mut Vec::new()).unwrap()
+    }
+
+    #[test]
+    fn velocidad_baja_cambia_en_ticks_consecutivos() {
+        let mut c = polvo("deriva = [0.01, 0.02]\nvaiven = [0.0, 0.0]\n");
+        let (mut cambios, mut total) = (0, 0);
+        let mut ant: Vec<_> = c.parts.iter().map(|p| c.posicion(p, 0.0)).collect();
+        for k in 1..=24 {
+            let t = k as f64 / 24.0;
+            for (i, p) in c.parts.iter().enumerate() {
+                let n = c.posicion(p, t);
+                total += 1;
+                cambios += (n != ant[i]) as u32;
+                ant[i] = n;
+            }
+        }
+        // 0.01..0.02 * 640 = 6..13 px/s (<1 px por tick): a 1/8 px cambia siempre.
+        assert!(cambios * 10 > total as u32 * 9, "{cambios}/{total}");
+        let mut s = Vec::new();
+        c.actualizar(0.0, &mut s);
+        c.actualizar(1.0 / 24.0, &mut s);
+    }
+
+    #[test]
+    fn vaiven_mueve_y_es_determinista() {
+        let c = polvo("deriva = [0.0, 0.0]\nvaiven = [4.0, 4.0]\nperiodo_vaiven = [2.0, 2.0]\n");
+        assert!(c.proximo_cambio(0.0).is_some());
+        let p = &c.parts[0];
+        assert_ne!(c.posicion(p, 0.0), c.posicion(p, 0.5));
+        assert_eq!(c.posicion(p, 0.3), c.posicion(p, 0.3));
     }
 }

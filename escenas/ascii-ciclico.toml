@@ -1,0 +1,15 @@
+nombre = "ASCII cíclico"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "ciclico"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.55]
+fps = 12
+estados = 3
+umbral = 3
+rango = 1
+visibles = 2            # solo se dibujan los últimos estados: mucho negro
+pasos_por_tick = 2

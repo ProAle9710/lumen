@@ -1,0 +1,13 @@
+nombre = "Estrellas"
+fondo = "#000000"
+
+[[capa]]
+tipo = "estrellas"
+cantidad = 260
+tamano = [0.6, 1.8]
+color = "#ffffff"
+brillo = [0.05, 1.0]           # de casi apagada a plena luz
+titilan = 0.45                 # casi la mitad titila
+periodo_titileo = [1.5, 4.0]  # más rápido
+fps = 24                        # 24 divide 144 Hz: movimiento parejo
+reordenar_cada = 300

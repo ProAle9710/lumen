@@ -1,3 +1,4 @@
+pub mod ascii;
 pub mod estrellas;
 pub mod onda;
 pub mod parpadeo;
@@ -55,6 +56,9 @@ pub fn construir_capa(
 ) -> Result<Box<dyn Capa>, String> {
     let mut locales = Vec::new();
     let r: Result<Box<dyn Capa>, String> = match def.tipo.as_str() {
+        "ascii" => {
+            ascii::Ascii::nueva(def, ctx, &mut locales).map(|c| Box::new(c) as Box<dyn Capa>)
+        }
         "parpadeo" => {
             parpadeo::Parpadeo::nueva(def, ctx, &mut locales).map(|c| Box::new(c) as Box<dyn Capa>)
         }

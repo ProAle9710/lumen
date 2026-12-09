@@ -1,0 +1,14 @@
+nombre = "ASCII campo"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "campo"
+escala = 2                      # celda = 8*escala px
+color = "#ffffff"
+brillo = [0.08, 0.55]           # tenue: es un fondo
+velocidad = 0.015               # fracción de pantalla por segundo
+escala_ruido = 12               # celdas por periodo del ruido
+umbral = 0.5                    # por debajo, celda vacía (más alto = más negro)
+rampa = " .:-=+*#"              # de menos a más intensidad
+fps = 10

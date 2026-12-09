@@ -36,6 +36,26 @@ direccion = 200
 fps = 6
 "##;
 
+const ASCII_CAMPO: &str = r##"
+fondo = "#000000"
+[[capa]]
+tipo = "ascii"
+modo = "campo"
+escala = 1
+velocidad = 0.05
+fps = 10
+"##;
+
+const ASCII_LLUVIA: &str = r##"
+fondo = "#000000"
+[[capa]]
+tipo = "ascii"
+modo = "lluvia"
+escala = 1
+densidad = 0.4
+fps = 10
+"##;
+
 const SVG: &str = r##"
 fondo = "#101020"
 [[capa]]
@@ -79,6 +99,40 @@ fn onda_incremental() {
 #[test]
 fn polvo_incremental() {
     incremental(POLVO);
+}
+
+#[test]
+fn ascii_campo_incremental() {
+    incremental(ASCII_CAMPO);
+}
+
+#[test]
+fn ascii_lluvia_incremental() {
+    incremental(ASCII_LLUVIA);
+}
+
+/// Medición de coste a 1920×1080 (cargo test --release -- --ignored --nocapture).
+#[test]
+#[ignore]
+fn ascii_coste() {
+    for (nombre, toml) in [("campo", ASCII_CAMPO), ("lluvia", ASCII_LLUVIA)] {
+        let toml = toml.replace("escala = 1", "escala = 2");
+        let e = esc(&toml);
+        let (w, h) = (1920u32, 1080u32);
+        let mut m = Motor::new(&e, Path::new("."), w, h, 1.0, 10, 1);
+        m.tick(0.0);
+        let (mut t, n) = (0.0, 200);
+        let (mut pix, ini) = (0u64, std::time::Instant::now());
+        for _ in 0..n {
+            t += 0.1;
+            pix += m.tick(t).iter().map(|r| r.area()).sum::<u64>();
+        }
+        println!(
+            "ascii {nombre}: {:.3} ms/tick, {:.1}% de pantalla sucia por tick",
+            ini.elapsed().as_secs_f64() * 1000.0 / n as f64,
+            100.0 * pix as f64 / n as f64 / (w * h) as f64
+        );
+    }
 }
 
 #[test]

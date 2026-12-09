@@ -1,0 +1,13 @@
+nombre = "ASCII regla 30"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "elemental"
+escala = 2
+color = "#ffffff"
+brillo = [0.06, 0.45]
+fps = 15
+regla = 30
+inicio = "centro"       # una sola célula central; "aleatorio" usa densidad_inicial
+caracter = "+"

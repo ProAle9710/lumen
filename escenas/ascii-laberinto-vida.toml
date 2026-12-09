@@ -1,0 +1,17 @@
+nombre = "ASCII Laberinto (Vida)"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "vida"
+escala = 2
+color = "#ffffff"
+brillo = [0.06, 0.35]          # tenue: llena mucha pantalla
+fps = 10
+reglas = "B3/S12345"   # crece formando pasillos
+siembra = "centro"        # sopa pequeña en el centro
+densidad_inicial = 0.4
+estela = 2
+viva = "+"
+rastro = "."
+borrado = 0.3              # s entre borrados de una zona pequeña (evita llenar)

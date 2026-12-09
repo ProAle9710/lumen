@@ -9,4 +9,6 @@ color = "#ffffff"
 brillo = [0.3, 0.9]
 deriva = [0.002, 0.008]
 direccion = 200
-fps = 6
+vaiven = [2.0, 6.0]
+periodo_vaiven = [6.0, 14.0]
+fps = 24                        # 24 divide 144 Hz: movimiento parejo

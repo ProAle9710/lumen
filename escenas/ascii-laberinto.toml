@@ -1,0 +1,13 @@
+nombre = "ASCII Laberinto"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "laberinto"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 10
+pasos_por_tick = 6         # pasos del generador por tick
+resolver = true             # mostrar el camino de esquina a esquina
+pausa = 20                  # segundos antes de empezar otro

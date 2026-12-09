@@ -1,0 +1,13 @@
+nombre = "ASCII Cerebro"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "cerebro"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.6]
+fps = 10
+densidad_inicial = 0.4
+encendida = "o"
+apagandose = "."

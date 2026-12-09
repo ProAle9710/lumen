@@ -9,4 +9,4 @@ amplitud = 0.045
 longitud = [0.8, 1.8]
 velocidad = 0.02
 brillo_halo = 0.5
-fps = 10
+fps = 24                        # 24 divide 144 Hz: movimiento parejo

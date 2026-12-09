@@ -1,0 +1,15 @@
+nombre = "ASCII lluvia"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "lluvia"
+escala = 2                      # celda = 8*escala px
+color = "#ffffff"
+brillo = [0.15, 0.9]
+densidad = 0.25                 # fracción de columnas con gota activa
+velocidad = [3, 9]              # celdas por segundo
+estela = 14                     # celdas que tarda en apagarse
+cambio = 0.6                    # segundos entre cambios de carácter
+caracteres = "0123456789ABCDEF<>/\\|=+*#:."
+fps = 10

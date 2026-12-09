@@ -1,0 +1,13 @@
+nombre = "ASCII Hormiga"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "hormiga"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.6]
+fps = 15
+hormigas = 3
+pasos_por_tick = 4
+vida_rastro = 3000          # pasos sin visita tras los que una celda vuelve a apagarse

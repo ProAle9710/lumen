@@ -1,0 +1,15 @@
+nombre = "ASCII reacción-difusión"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "reaccion"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.6]
+fps = 12
+f = 0.037
+k = 0.06
+pasos_por_tick = 8
+rampa = " .:-=+*#"
+umbral = 0.12

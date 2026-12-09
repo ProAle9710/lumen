@@ -1,0 +1,15 @@
+nombre = "ASCII Interferencia"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "interferencia"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.55]
+fps = 10
+fuentes = 3                 # 2 a 4 fuentes en trayectorias Lissajous
+longitud_onda = 14          # celdas entre crestas
+velocidad = 0.25
+rampa = " .:-=+*#"
+umbral = 0.92               # cos mínimo para dibujar la cresta (más alto = anillos más finos)

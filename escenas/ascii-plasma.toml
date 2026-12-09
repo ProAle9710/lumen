@@ -1,0 +1,14 @@
+nombre = "ASCII Plasma"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "plasma"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.55]
+fps = 10
+velocidad = 0.15            # ciclos de fase por segundo
+escala_plasma = 18          # tamaño de las ondas en celdas
+umbral = 0.45               # por debajo, celda vacía
+rampa = " .:-=+*#"

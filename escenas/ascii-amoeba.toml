@@ -1,0 +1,15 @@
+nombre = "ASCII Amoeba"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "vida"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.6]
+fps = 10
+reglas = "B357/S1358"     # Amoeba: manchas caóticas que se deforman
+densidad_inicial = 0.4
+estela = 3
+viva = "+"
+rastro = ":."

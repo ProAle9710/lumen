@@ -1,0 +1,15 @@
+nombre = "ASCII Vida"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "vida"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.6]
+fps = 10
+reglas = "B3/S23"      # Conway
+densidad_inicial = 0.3
+estela = 4                # generaciones que tarda en apagarse una célula muerta
+viva = "o"
+rastro = "+:."            # de más a menos brillante

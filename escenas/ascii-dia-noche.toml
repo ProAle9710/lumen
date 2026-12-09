@@ -1,0 +1,15 @@
+nombre = "ASCII Día y noche"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "vida"
+escala = 2
+color = "#ffffff"
+brillo = [0.08, 0.6]
+fps = 10
+reglas = "B3678/S34678"  # Día y noche: llena regiones
+densidad_inicial = 0.45
+estela = 3
+viva = "+"
+rastro = ":."
