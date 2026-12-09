@@ -1,7 +1,7 @@
-# Velo: fondo de pantalla animado nativo y ligero
+# Lumen: fondo de pantalla animado nativo y ligero
 
 Fecha: 2026-12-09 · Estado: borrador para aprobación
-Nombre de trabajo: **Velo** (puesto por Claude; se puede cambiar).
+Nombre: **Lumen** (elegido por el usuario).
 
 ## 1. Intención y porqué
 
@@ -60,10 +60,10 @@ Quiere **una app propia, nativa, en Rust, sin WebView**, que dibuje esas escenas
 ### 7.1 Piezas
 
 ```
-velo/                      (repo: ~/Documents/DarkWare/velo)
-├─ crates/velo-core        escena, capas, temporización, render por regiones (sin E/S de ventana)
-├─ crates/velo             binario: ventana + bucle + control + config (Linux y Windows)
-├─ gnome-extension/        velo@darkware (GJS): coloca la ventana como fondo, pausa, opciones
+lumen/                      (repo: ~/Documents/DarkWare/lumen)
+├─ crates/lumen-core        escena, capas, temporización, render por regiones (sin E/S de ventana)
+├─ crates/lumen             binario: ventana + bucle + control + config (Linux y Windows)
+├─ gnome-extension/        lumen@darkware (GJS): coloca la ventana como fondo, pausa, opciones
 ├─ escenas/                estrellas.toml, onda.toml, polvo.toml (+ SVG si alguna los usa)
 └─ packaging/windows/      definición del MSI
 ```
@@ -136,11 +136,11 @@ Reglas:
 ### 7.5 Configuración
 
 Un archivo único `config.toml`:
-- Linux: `~/.config/velo/config.toml`
-- Windows: `%APPDATA%\Velo\config.toml`
+- Linux: `~/.config/lumen/config.toml`
+- Windows: `%APPDATA%\Lumen\config.toml`
 
 ```toml
-carpeta = "~/Pictures/Velo"     # escenas; por defecto la carpeta de ejemplo instalada
+carpeta = "~/Pictures/Lumen"     # escenas; por defecto la carpeta de ejemplo instalada
 fps_max = 10
 rotar_cada = 10                 # minutos
 orden = "alfabetico"            # o "aleatorio"
@@ -152,34 +152,34 @@ escala = 1.0                    # factor de render (0.5 = media resolución, esc
 
 El motor relee el archivo cuando cambia. Valores fuera de rango se ajustan al límite y se avisa en el log.
 
-### 7.6 Linux: extensión de GNOME `velo@darkware`
+### 7.6 Linux: extensión de GNOME `lumen@darkware`
 
 Mismo mecanismo probado por Hanabi (ver `~/.local/share/gnome-shell/extensions/hanabi-extension@jeffshee.github.io/extension.js`):
-- La extensión lanza el binario `velo` con `Gio.Subprocess` y lo relanza si muere, con espera creciente y un máximo de intentos.
-- El motor abre una ventana normal con un título reconocible (`velo-renderer`). La extensión la encuentra, la oculta (minimizada, fuera de Alt-Tab, del overview y de la barra de tareas) y muestra un `Clutter.Clone` de su actor dentro del fondo de escritorio, por monitor.
+- La extensión lanza el binario `lumen` con `Gio.Subprocess` y lo relanza si muere, con espera creciente y un máximo de intentos.
+- El motor abre una ventana normal con un título reconocible (`lumen-renderer`). La extensión la encuentra, la oculta (minimizada, fuera de Alt-Tab, del overview y de la barra de tareas) y muestra un `Clutter.Clone` de su actor dentro del fondo de escritorio, por monitor.
 - Al deshabilitar la extensión: se para el motor y se restaura todo. El fondo normal de GNOME vuelve a verse.
-- **Pausa**: la extensión sabe qué ventanas hay, cuál tiene foco y si alguna está maximizada o a pantalla completa en el monitor. Con eso envía `pausa` / `sigue` al motor por un socket Unix (`$XDG_RUNTIME_DIR/velo.sock`, protocolo de una línea de texto por orden: `pausa`, `sigue`, `siguiente`, `recarga`). En pausa el motor no programa ticks.
+- **Pausa**: la extensión sabe qué ventanas hay, cuál tiene foco y si alguna está maximizada o a pantalla completa en el monitor. Con eso envía `pausa` / `sigue` al motor por un socket Unix (`$XDG_RUNTIME_DIR/lumen.sock`, protocolo de una línea de texto por orden: `pausa`, `sigue`, `siguiente`, `recarga`). En pausa el motor no programa ticks.
 - **Opciones** (`prefs.js`, Adwaita): carpeta de escenas (selector), fps máximo, minutos de rotación, orden, pausas, escala y botón "siguiente escena". Escribe `config.toml` (formato plano clave = valor, sin tablas salvo `[monitores]`, que la UI no toca).
-- Compatibilidad con lo existente: el servicio `live-wallpaper-auto` del usuario desactiva Hanabi en ahorro de energía y en juegos. Velo y Hanabi no deben estar activos a la vez; integrar Velo en ese servicio queda para después de v1 (ver §10).
+- Compatibilidad con lo existente: el servicio `live-wallpaper-auto` del usuario desactiva Hanabi en ahorro de energía y en juegos. Lumen y Hanabi no deben estar activos a la vez; integrar Lumen en ese servicio queda para después de v1 (ver §10).
 
 ### 7.7 Windows
 
-- Mismo binario `velo` compilado para `x86_64-pc-windows-msvc` (o `-gnu`, a elección del implementador).
+- Mismo binario `lumen` compilado para `x86_64-pc-windows-msvc` (o `-gnu`, a elección del implementador).
 - **Detrás de los iconos**: técnica estándar de "WorkerW": enviar `0x052C` a `Progman`, buscar el `WorkerW` creado y hacer `SetParent` de nuestra ventana a él, cubriendo el monitor principal.
 - **Pausa**: `SetWinEventHook` (cambio de ventana en primer plano / ubicación) para detectar ventana con foco, maximizada o a pantalla completa en el monitor.
 - **Bandeja** (`tray-icon`): Siguiente escena, Pausar/Seguir, Elegir carpeta… (diálogo nativo con `rfd`), Fps (5/10/15/30), Rotar cada (off/5/10/30 min), Abrir carpeta de escenas, Salir.
-- **MSI**: instala en `Program Files\Velo`, copia las escenas de ejemplo, añade inicio automático (clave `Run` del usuario) y desinstala limpio. Herramienta: `cargo-wix` en Windows/CI, o `wixl` (msitools) desde Linux si alcanza; decide el implementador.
+- **MSI**: instala en `Program Files\Lumen`, copia las escenas de ejemplo, añade inicio automático (clave `Run` del usuario) y desinstala limpio. Herramienta: `cargo-wix` en Windows/CI, o `wixl` (msitools) desde Linux si alcanza; decide el implementador.
 
 ### 7.8 Multimonitor (preparado, no activo)
 
-`velo-core` modela una **Salida** (tamaño, escala, escena, estado de animación) y el binario mantiene una lista de salidas. En v1 la lista tiene solo el monitor principal. En v2: una ventana y una salida por monitor, con la misma escena sincronizada o una propia según `[monitores]`.
+`lumen-core` modela una **Salida** (tamaño, escala, escena, estado de animación) y el binario mantiene una lista de salidas. En v1 la lista tiene solo el monitor principal. En v2: una ventana y una salida por monitor, con la misma escena sincronizada o una propia según `[monitores]`.
 
 ## 8. Pruebas y medición
 
-- **Unitarias (velo-core)**: carga de escenas y errores; temporización (siguiente tick, capas a distintos fps, escena quieta que duerme); cálculo de regiones sucias (que las regiones cubran todo píxel que cambió y no mucho más); determinismo con `semilla` fija.
-- **Modo sin ventana**: `velo --render escena.toml --segundos 10 --salida dir/` escribe PNG de fotogramas y un resumen (fotogramas presentados, píxeles sucios por fotograma, tiempo de render). Sirve para revisar las escenas a ojo y para pruebas de regresión con imágenes de referencia.
+- **Unitarias (lumen-core)**: carga de escenas y errores; temporización (siguiente tick, capas a distintos fps, escena quieta que duerme); cálculo de regiones sucias (que las regiones cubran todo píxel que cambió y no mucho más); determinismo con `semilla` fija.
+- **Modo sin ventana**: `lumen --render escena.toml --segundos 10 --salida dir/` escribe PNG de fotogramas y un resumen (fotogramas presentados, píxeles sucios por fotograma, tiempo de render). Sirve para revisar las escenas a ojo y para pruebas de regresión con imágenes de referencia.
 - **Medición en la máquina real** (criterio de aceptación de eficiencia), 60 s por caso, con el método ya usado (delta de `rc6_residency_ms` en `/sys/class/drm/card1/gt/gt0/`) y CPU/RSS del proceso:
-  - sin fondo animado (referencia), Hanabi con `estrellas.mp4` y Velo con `estrellas.toml`;
+  - sin fondo animado (referencia), Hanabi con `estrellas.mp4` y Lumen con `estrellas.toml`;
   - ídem con `onda` y `polvo`.
 - **Windows**: compilación cruzada y MSI generados en CI o localmente; prueba real en una VM de Windows si hay, o la hace el amigo con una lista de comprobación.
 
@@ -193,13 +193,13 @@ Mismo mecanismo probado por Hanabi (ver `~/.local/share/gnome-shell/extensions/h
 
 - **Criterio de aprobado de eficiencia**: se mide con el escritorio vacío (fondo visible, sin ventanas encima), que es el único caso en que el fondo se anima; con ventana enfocada está en pausa. Aprobado si con `estrellas` la GPU Intel queda **≤ 20% ocupada** en promedio de 60 s (Hanabi ~50%, sin fondo ~14%) y el motor usa **< 2% de una CPU**. `onda` y `polvo` deben quedar ≤ 25%.
 - **El riesgo 9.1 va primero**: la fase 0 del plan es un prototipo mínimo (ventana `winit`+`softbuffer` que cambia unos píxeles a 10 fps, clonada al fondo por una extensión mínima). Si con eso la GPU supera el 20%, la capa de presentación de Linux cambia a la alternativa (memoria compartida + actor propio en la extensión) antes de construir lo demás.
-- **Windows queda fuera de esta fase (decisión del usuario, 2026-12-09)**: por ahora no se prueba en Windows. Esta fase entrega solo Linux (motor, extensión, escenas, medición). La sección 7.7 queda como diseño para la fase siguiente. Para no cerrar esa puerta, `velo-core` no depende de nada específico de Linux, y lo propio de cada plataforma (ventana, socket de control, rutas) va detrás de módulos `cfg(target_os)` en el binario.
-- **Instalación en Linux**: solo local, sin extensions.gnome.org (que no admite binarios). Un `install.sh` compila en release y copia el binario a `~/.local/bin/velo`, la extensión a `~/.local/share/gnome-shell/extensions/velo@darkware/` y las escenas de ejemplo a `~/.local/share/velo/escenas/`, que es el valor por defecto de `carpeta`. La extensión busca el binario en `~/.local/bin/velo` (ruta configurable en `config.toml` con `binario = ...`).
-- **Convivencia con Hanabi**: al instalar Velo se desactiva Hanabi, y `live-wallpaper-auto` pasa a gestionar Velo en lugar de Hanabi (apagarlo en ahorro de energía y juegos). Si al activarse la extensión de Velo detecta Hanabi activo, lo avisa en el log y no arranca el motor.
+- **Windows queda fuera de esta fase (decisión del usuario, 2026-12-09)**: por ahora no se prueba en Windows. Esta fase entrega solo Linux (motor, extensión, escenas, medición). La sección 7.7 queda como diseño para la fase siguiente. Para no cerrar esa puerta, `lumen-core` no depende de nada específico de Linux, y lo propio de cada plataforma (ventana, socket de control, rutas) va detrás de módulos `cfg(target_os)` en el binario.
+- **Instalación en Linux**: solo local, sin extensions.gnome.org (que no admite binarios). Un `install.sh` compila en release y copia el binario a `~/.local/bin/lumen`, la extensión a `~/.local/share/gnome-shell/extensions/lumen@darkware/` y las escenas de ejemplo a `~/.local/share/lumen/escenas/`, que es el valor por defecto de `carpeta`. La extensión busca el binario en `~/.local/bin/lumen` (ruta configurable en `config.toml` con `binario = ...`).
+- **Convivencia con Hanabi**: al instalar Lumen se desactiva Hanabi, y `live-wallpaper-auto` pasa a gestionar Lumen en lugar de Hanabi (apagarlo en ahorro de energía y juegos). Si al activarse la extensión de Lumen detecta Hanabi activo, lo avisa en el log y no arranca el motor.
 - **`escala` < 1**: el motor entrega un buffer más pequeño y lo estira el compositor (escala del actor en GNOME, `StretchBlt` en Windows). El motor nunca escala por su cuenta.
 
 ## 11. Lo que queda para quien construya (y para después de v1)
 
-- Elección exacta de crates (versiones, `notify` para vigilar la carpeta, etc.) y estructura interna de `velo-core`.
+- Elección exacta de crates (versiones, `notify` para vigilar la carpeta, etc.) y estructura interna de `lumen-core`.
 - Ajuste fino de los parámetros de las tres escenas comparando con los vídeos (fotogramas de referencia: se pueden extraer con `ffmpeg -ss 2 -i … -frames:v 1`).
-- Después de v1: multimonitor activo; integrar Velo en `live-wallpaper-auto` (apagar en ahorro de energía y juegos), en lugar de Hanabi; más tipos de capa.
+- Después de v1: multimonitor activo; integrar Lumen en `live-wallpaper-auto` (apagar en ahorro de energía y juegos), en lugar de Hanabi; más tipos de capa.
