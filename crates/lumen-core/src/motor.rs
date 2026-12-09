@@ -264,6 +264,14 @@ impl Motor {
         &self.marco
     }
 
+    /// Cambia el tope de fps sin reconstruir las capas.
+    pub fn set_fps_max(&mut self, fps_max: u32) {
+        self.fps_max = fps_max.max(1);
+        for c in &mut self.capas {
+            c.intervalo = 1.0 / c.capa.fps().clamp(1, self.fps_max) as f64;
+        }
+    }
+
     /// Equivale a crear un motor nuevo con el tamaño dado; el próximo `tick`
     /// devuelve la pantalla completa.
     pub fn redimensionar(&mut self, ancho: u32, alto: u32) {

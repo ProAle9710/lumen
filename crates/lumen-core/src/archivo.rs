@@ -17,7 +17,7 @@ pub fn leer_limitado(ruta: &Path, max: u64) -> Result<Vec<u8>, String> {
         .read_to_end(&mut buf)
         .map_err(|e| format!("no se pudo leer {}: {e}", ruta.display()))?;
     if buf.len() as u64 > max {
-        let limite = if max % (1 << 20) == 0 {
+        let limite = if max.is_multiple_of(1 << 20) {
             format!("{} MiB", max >> 20)
         } else {
             format!("{max} bytes")

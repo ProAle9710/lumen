@@ -13,4 +13,5 @@ tiny-skia = "0.12"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland"] }
 softbuffer = { version = "0.4", default-features = false, features = ["wayland"] }
 signal-hook = "0.3"
+notify = "8"
 

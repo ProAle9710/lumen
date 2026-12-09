@@ -1,0 +1,512 @@
+use crate::config::{Config, Orden};
+use crate::escena::Escena;
+use crate::geom::Rect;
+use crate::motor::Motor;
+use std::path::{Path, PathBuf};
+use tiny_skia::Pixmap;
+
+/// Duración del fundido entre escenas (spec §7.4).
+pub const FUNDIDO_S: f64 = 1.5;
+
+/// Fundido en curso. Solo se guarda UN búfer: arranca como copia del último
+/// marco saliente y se acerca al marco entrante en cada tick, por recurrencia
+/// `v += (entrante - v) * k` con `k = (a - a_prev) / (1 - a_prev)`; en `a = 1`
+/// vale exactamente el marco entrante. Así no hay motor saliente vivo ni
+/// segundo búfer de mezcla.
+struct Fundido {
+    inicio: f64,
+    previo: f64,
+    ultimo: f64,
+    buf: Pixmap,
+}
+
+pub struct Rotador {
+    carpeta: PathBuf,
+    fps_max: u32,
+    rotar_cada: u32,
+    orden: Orden,
+    ancho: u32,
+    alto: u32,
+    semilla_base: u64,
+    cuenta: u64,
+    lista: Vec<PathBuf>,
+    idx: usize,
+    motor: Option<Motor>,
+    semilla_actual: u64,
+    nombre: Option<String>,
+    negro: Option<Pixmap>,
+    fundido: Option<Fundido>,
+    proxima_rot: Option<f64>,
+    completo: bool,
+    avisos: Vec<String>,
+}
+
+fn mezclar(x: u64) -> u64 {
+    // splitmix64
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn listar(carpeta: &Path, avisos: &mut Vec<String>) -> Vec<PathBuf> {
+    let leido = match std::fs::read_dir(carpeta) {
+        Ok(r) => r,
+        Err(e) => {
+            avisos.push(format!("no se pudo leer {}: {e}", carpeta.display()));
+            return Vec::new();
+        }
+    };
+    let mut v: Vec<PathBuf> = leido
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    v.sort();
+    v
+}
+
+fn negro(ancho: u32, alto: u32) -> Pixmap {
+    let mut p = Pixmap::new(ancho.max(1), alto.max(1)).expect("tamaño de pixmap válido");
+    p.fill(tiny_skia::Color::BLACK);
+    p
+}
+
+impl Rotador {
+    pub fn new(
+        carpeta: &Path,
+        cfg: &Config,
+        ancho: u32,
+        alto: u32,
+        t: f64,
+        semilla_base: u64,
+    ) -> Rotador {
+        let mut r = Rotador {
+            carpeta: carpeta.to_path_buf(),
+            fps_max: cfg.fps_max.max(1),
+            rotar_cada: cfg.rotar_cada,
+            orden: cfg.orden,
+            ancho: ancho.max(1),
+            alto: alto.max(1),
+            semilla_base,
+            cuenta: 0,
+            lista: Vec::new(),
+            idx: 0,
+            motor: None,
+            semilla_actual: 0,
+            nombre: None,
+            negro: None,
+            fundido: None,
+            proxima_rot: None,
+            completo: true,
+            avisos: Vec::new(),
+        };
+        r.recargar_lista(t);
+        r
+    }
+
+    fn nueva_semilla(&mut self) -> u64 {
+        self.cuenta += 1;
+        mezclar(self.semilla_base ^ self.cuenta.wrapping_mul(0x2545_F491_4F6C_DD1D)) | 1
+    }
+
+    fn programar_rotacion(&mut self, t: f64) {
+        self.proxima_rot = (self.rotar_cada > 0).then_some(t + self.rotar_cada as f64 * 60.0);
+    }
+
+    fn ordenar(&mut self) {
+        self.lista.sort();
+        if self.orden == Orden::Aleatorio {
+            let mut s = mezclar(self.semilla_base ^ 0xA5A5);
+            for i in (1..self.lista.len()).rev() {
+                s = mezclar(s);
+                self.lista.swap(i, (s % (i as u64 + 1)) as usize);
+            }
+        }
+    }
+
+    fn ruta_actual(&self) -> Option<&Path> {
+        self.motor
+            .as_ref()
+            .and_then(|_| self.lista.get(self.idx))
+            .map(PathBuf::as_path)
+    }
+
+    /// Sustituye el motor por uno nuevo de `esc`. Con `fundir`, congela antes
+    /// el marco saliente. El motor viejo se suelta antes de construir el nuevo
+    /// para no tener ambos en memoria a la vez.
+    fn instalar(&mut self, esc: &Escena, ruta: &Path, semilla: u64, fundir: bool, t: f64) {
+        let dir = ruta.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.fundido = match (fundir, self.motor.take()) {
+            (true, Some(m)) => {
+                let buf = match self.fundido.take() {
+                    // Fundido interrumpido: se parte de lo que se veía.
+                    Some(f) => f.buf,
+                    None => m.marco().clone(),
+                };
+                Some(Fundido {
+                    inicio: t,
+                    previo: 0.0,
+                    ultimo: t - 1.0 / self.fps_max as f64,
+                    buf,
+                })
+            }
+            _ => None,
+        };
+        self.negro = None;
+        let mut m = Motor::new(esc, &dir, self.ancho, self.alto, 1.0, self.fps_max, semilla);
+        m.forzar_completo();
+        for a in m.avisos() {
+            self.avisos.push(format!("{}: {a}", ruta.display()));
+        }
+        self.motor = Some(m);
+        self.semilla_actual = semilla;
+        self.nombre = Some(esc.nombre.clone());
+        self.completo = true;
+    }
+
+    fn poner_negro(&mut self) {
+        self.motor = None;
+        self.fundido = None;
+        self.nombre = None;
+        self.proxima_rot = None;
+        self.negro = Some(negro(self.ancho, self.alto));
+        self.completo = true;
+    }
+
+    /// Prueba `lista[desde]`, `desde+1`, ... (cíclico, `intentos` candidatas) y
+    /// carga la primera válida. `false` si ninguna lo era (el estado no cambia).
+    fn cargar_desde(&mut self, desde: usize, intentos: usize, fundir: bool, t: f64) -> bool {
+        let n = self.lista.len();
+        for k in 0..intentos.min(n) {
+            let i = (desde + k) % n;
+            let ruta = self.lista[i].clone();
+            match Escena::cargar(&ruta) {
+                Ok(esc) => {
+                    let semilla = self.nueva_semilla();
+                    self.idx = i;
+                    self.instalar(&esc, &ruta, semilla, fundir, t);
+                    self.programar_rotacion(t);
+                    return true;
+                }
+                Err(e) => self.avisos.push(format!("escena omitida: {e}")),
+            }
+        }
+        false
+    }
+
+    pub fn proximo_tick(&self, t: f64) -> Option<f64> {
+        if self.completo {
+            return Some(t);
+        }
+        if let Some(f) = &self.fundido {
+            return Some((f.ultimo + 1.0 / self.fps_max as f64).max(t));
+        }
+        let rot = self
+            .proxima_rot
+            .filter(|_| self.lista.len() > 1)
+            .map(|r| r.max(t));
+        let motor = self.motor.as_ref().and_then(|m| m.proximo_tick(t));
+        match (rot, motor) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub fn tick(&mut self, t: f64) -> Vec<Rect> {
+        if self.fundido.is_none()
+            && self.lista.len() > 1
+            && self.proxima_rot.is_some_and(|r| r <= t)
+        {
+            self.siguiente(t);
+        }
+        let total = Rect {
+            x: 0,
+            y: 0,
+            w: self.ancho,
+            h: self.alto,
+        };
+        let Some(motor) = self.motor.as_mut() else {
+            return if std::mem::take(&mut self.completo) {
+                vec![total]
+            } else {
+                Vec::new()
+            };
+        };
+        let rects = motor.tick(t);
+        let Some(f) = self.fundido.as_mut() else {
+            if std::mem::take(&mut self.completo) {
+                return vec![total];
+            }
+            return rects;
+        };
+        self.completo = false;
+        let a = ((t - f.inicio) / FUNDIDO_S).clamp(0.0, 1.0);
+        f.ultimo = t;
+        if a >= 1.0 {
+            self.fundido = None; // libera el búfer congelado
+        } else {
+            let k = ((a - f.previo) / (1.0 - f.previo)) as f32;
+            f.previo = a;
+            for (d, s) in f.buf.data_mut().iter_mut().zip(motor.marco().data()) {
+                *d = (*d as f32 + (*s as f32 - *d as f32) * k).round() as u8;
+            }
+        }
+        vec![total]
+    }
+
+    pub fn marco(&self) -> &Pixmap {
+        if let Some(f) = &self.fundido {
+            return &f.buf;
+        }
+        match (&self.motor, &self.negro) {
+            (Some(m), _) => m.marco(),
+            (None, Some(n)) => n,
+            (None, None) => unreachable!("sin motor siempre hay marco negro"),
+        }
+    }
+
+    /// Fundido a la siguiente escena válida de la lista.
+    pub fn siguiente(&mut self, t: f64) {
+        let n = self.lista.len();
+        if n == 0 {
+            return;
+        }
+        if !self.cargar_desde(self.idx + 1, n - 1, true, t) {
+            // Solo hay una (o ninguna otra válida): la actual sigue.
+            self.programar_rotacion(t);
+        }
+    }
+
+    /// La carpeta cambió: relee la lista. Si la escena actual sigue en ella
+    /// continúa sin interrupción; si no, se hace fundido a otra.
+    pub fn recargar_lista(&mut self, t: f64) {
+        let previa = self.ruta_actual().map(Path::to_path_buf);
+        self.lista = listar(&self.carpeta, &mut self.avisos);
+        self.ordenar();
+        if self.lista.is_empty() {
+            self.avisos.push(format!(
+                "no hay escenas *.toml en {}; se muestra negro",
+                self.carpeta.display()
+            ));
+            self.poner_negro();
+            return;
+        }
+        if let Some(i) = previa.and_then(|p| self.lista.iter().position(|x| *x == p)) {
+            self.idx = i;
+            return;
+        }
+        let fundir = self.motor.is_some();
+        if !self.cargar_desde(0, self.lista.len(), fundir, t) && self.motor.is_none() {
+            self.avisos
+                .push("ninguna escena válida; se muestra negro".into());
+            self.poner_negro();
+        }
+    }
+
+    /// El archivo de la escena actual cambió: recarga en el acto, sin fundido
+    /// y con la misma semilla. Si está roto se conserva la versión anterior.
+    pub fn recargar_actual(&mut self, t: f64) {
+        let Some(ruta) = self.ruta_actual().map(Path::to_path_buf) else {
+            return;
+        };
+        match Escena::cargar(&ruta) {
+            Ok(esc) => {
+                let s = self.semilla_actual;
+                self.instalar(&esc, &ruta, s, false, t);
+            }
+            Err(e) => self
+                .avisos
+                .push(format!("recarga omitida, se conserva la anterior: {e}")),
+        }
+    }
+
+    pub fn aplicar_config(&mut self, cfg: &Config, t: f64) {
+        let fps = cfg.fps_max.max(1);
+        if fps != self.fps_max {
+            self.fps_max = fps;
+            if let Some(m) = self.motor.as_mut() {
+                m.set_fps_max(fps);
+            }
+        }
+        if cfg.rotar_cada != self.rotar_cada {
+            self.rotar_cada = cfg.rotar_cada;
+            self.programar_rotacion(t);
+        }
+        if cfg.orden != self.orden {
+            self.orden = cfg.orden;
+            let actual = self.ruta_actual().map(Path::to_path_buf);
+            self.ordenar();
+            if let Some(i) = actual.and_then(|p| self.lista.iter().position(|x| *x == p)) {
+                self.idx = i;
+            }
+        }
+        if cfg.carpeta != self.carpeta {
+            self.carpeta = cfg.carpeta.clone();
+            self.recargar_lista(t);
+        }
+    }
+
+    pub fn redimensionar(&mut self, ancho: u32, alto: u32) {
+        self.ancho = ancho.max(1);
+        self.alto = alto.max(1);
+        self.fundido = None;
+        match self.motor.as_mut() {
+            Some(m) => m.redimensionar(self.ancho, self.alto),
+            None => self.negro = Some(negro(self.ancho, self.alto)),
+        }
+        self.completo = true;
+    }
+
+    /// Fuerza que el próximo `tick` devuelva la pantalla completa.
+    pub fn forzar_completo(&mut self) {
+        self.completo = true;
+    }
+
+    pub fn rect_total(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            w: self.ancho,
+            h: self.alto,
+        }
+    }
+
+    pub fn escena_actual(&self) -> Option<&str> {
+        self.nombre.as_deref()
+    }
+
+    /// ¿Alguna de `rutas` es el archivo de la escena actual?
+    pub fn usa_archivo(&self, rutas: &[PathBuf]) -> bool {
+        self.ruta_actual()
+            .and_then(Path::file_name)
+            .is_some_and(|n| rutas.iter().any(|r| r.file_name() == Some(n)))
+    }
+
+    pub fn avisos(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.avisos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const A: &str = "nombre = \"A\"\nfondo = \"#102030\"\n";
+    const B: &str =
+        "nombre = \"B\"\nfondo = \"#403020\"\n[[capa]]\ntipo = \"estrellas\"\nsemilla = 7\n";
+
+    fn cfg(carpeta: &Path, rotar: u32) -> Config {
+        Config {
+            carpeta: carpeta.to_path_buf(),
+            rotar_cada: rotar,
+            fps_max: 10,
+            ..Config::default()
+        }
+    }
+
+    fn dos() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.toml"), A).unwrap();
+        fs::write(d.path().join("b.toml"), B).unwrap();
+        d
+    }
+
+    fn todo_negro(p: &Pixmap) -> bool {
+        p.data().chunks(4).all(|c| c == [0, 0, 0, 255])
+    }
+
+    #[test]
+    fn carpeta_vacia_negro() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 1), 64, 48, 0.0, 1);
+        assert!(todo_negro(r.marco()));
+        assert_eq!(r.proximo_tick(1.0), Some(1.0)); // primer cuadro negro
+        assert_eq!(r.tick(1.0).len(), 1);
+        assert_eq!(r.proximo_tick(2.0), None);
+        assert!(!r.avisos().is_empty());
+        assert_eq!(r.escena_actual(), None);
+    }
+
+    #[test]
+    fn carpeta_inexistente_negro() {
+        let d = tempfile::tempdir().unwrap();
+        let c = d.path().join("no-existe");
+        let mut r = Rotador::new(&c, &cfg(&c, 1), 64, 48, 0.0, 1);
+        r.tick(0.0);
+        assert!(todo_negro(r.marco()));
+        assert_eq!(r.proximo_tick(5.0), None);
+        assert!(!r.avisos().is_empty());
+    }
+
+    #[test]
+    fn aparece_escena_valida() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 0), 64, 48, 0.0, 1);
+        assert_eq!(r.escena_actual(), None);
+        fs::write(d.path().join("a.toml"), A).unwrap();
+        r.recargar_lista(1.0);
+        assert_eq!(r.escena_actual(), Some("A"));
+        r.tick(1.0);
+        assert!(!todo_negro(r.marco()));
+    }
+
+    #[test]
+    fn rota_a_su_hora() {
+        let d = dos();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 1), 64, 48, 0.0, 1);
+        r.tick(0.0);
+        assert_eq!(r.escena_actual(), Some("A"));
+        assert!(r.proximo_tick(1.0).is_some_and(|n| n <= 60.0));
+        r.tick(59.0);
+        assert_eq!(r.escena_actual(), Some("A"));
+        r.tick(60.0); // empieza el fundido
+        assert!(r.fundido.is_some());
+        r.tick(61.5);
+        assert_eq!(r.escena_actual(), Some("B"));
+        assert!(r.fundido.is_none());
+    }
+
+    #[test]
+    fn rotar_cero_no_rota() {
+        let d = dos();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 0), 64, 48, 0.0, 1);
+        r.tick(0.0);
+        for t in [60.0, 3600.0, 1e6] {
+            r.tick(t);
+            assert_eq!(r.escena_actual(), Some("A"));
+        }
+        assert!(r.fundido.is_none());
+        assert_eq!(r.proximo_tick(10.0), None);
+    }
+
+    #[test]
+    fn recarga_invalida_conserva_anterior() {
+        let d = dos();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 0), 64, 48, 0.0, 1);
+        r.tick(0.0);
+        let antes = r.marco().data().to_vec();
+        r.avisos();
+        fs::write(d.path().join("a.toml"), "esto = [no es toml").unwrap();
+        r.recargar_actual(1.0);
+        assert_eq!(r.escena_actual(), Some("A"));
+        assert!(!r.avisos().is_empty());
+        r.tick(1.0);
+        assert_eq!(r.marco().data(), &antes[..]);
+    }
+
+    #[test]
+    fn fundido_completo_al_final() {
+        let d = dos();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 1), 64, 48, 0.0, 1);
+        r.tick(0.0);
+        r.tick(60.0);
+        r.tick(60.75);
+        assert!(r.fundido.is_some());
+        r.tick(61.5);
+        assert!(r.fundido.is_none());
+        let esc = Escena::cargar(&d.path().join("b.toml")).unwrap();
+        let ref_ = Motor::render_completo(&esc, d.path(), 64, 48, 1.0, 1, 61.5);
+        assert_eq!(r.marco().data(), ref_.data());
+    }
+}

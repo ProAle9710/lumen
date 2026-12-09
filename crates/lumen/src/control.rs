@@ -11,10 +11,28 @@ pub enum Orden {
     Sigue,
     Siguiente,
     Recarga,
+    /// `tamano WxH`: tamaño en px del monitor principal (la extensión lo envía).
+    Tamano(u32, u32),
+}
+
+/// `WxH` con ambos lados en 1..=16384.
+pub fn parsear_tamano(s: &str) -> Option<(u32, u32)> {
+    let (w, h) = s
+        .trim()
+        .to_lowercase()
+        .split_once('x')
+        .map(|(w, h)| (w.to_owned(), h.to_owned()))?;
+    let ok = |n: &u32| (1..=16384).contains(n);
+    let (w, h) = (w.parse().ok().filter(ok)?, h.parse().ok().filter(ok)?);
+    Some((w, h))
 }
 
 pub fn parsear(linea: &str) -> Option<Orden> {
-    match linea.trim().to_lowercase().as_str() {
+    let linea = linea.trim().to_lowercase();
+    if let Some(resto) = linea.strip_prefix("tamano ") {
+        return parsear_tamano(resto).map(|(w, h)| Orden::Tamano(w, h));
+    }
+    match linea.as_str() {
         "pausa" => Some(Orden::Pausa),
         "sigue" => Some(Orden::Sigue),
         "siguiente" => Some(Orden::Siguiente),
@@ -63,10 +81,6 @@ fn atender(mut s: UnixStream, enviar: &(impl Fn(Orden) -> bool + ?Sized)) {
             Ok(_) => {}
         }
         let resp = match parsear(&linea) {
-            Some(o @ (Orden::Siguiente | Orden::Recarga)) => {
-                enviar(o);
-                "no implementado\n"
-            }
             Some(o) => {
                 if !enviar(o) {
                     break;
@@ -125,6 +139,11 @@ mod tests {
         assert_eq!(parsear("sigue\n"), Some(Orden::Sigue));
         assert_eq!(parsear("  Siguiente  "), Some(Orden::Siguiente));
         assert_eq!(parsear("RECARGA\r\n"), Some(Orden::Recarga));
+        assert_eq!(parsear("tamano 1920x1080"), Some(Orden::Tamano(1920, 1080)));
+        assert_eq!(parsear(" TAMANO 800X600\n"), Some(Orden::Tamano(800, 600)));
+        assert_eq!(parsear("tamano 0x10"), None);
+        assert_eq!(parsear("tamano 1920"), None);
+        assert_eq!(parsear("tamano axb"), None);
         assert_eq!(parsear(""), None);
         assert_eq!(parsear("pausa ya"), None);
         assert_eq!(parsear("basura"), None);

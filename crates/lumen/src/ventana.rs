@@ -1,9 +1,11 @@
 use crate::control::{self, Orden};
-use lumen_core::{Config, Escena, Motor, Rect};
+use crate::vigilante::{Cambio, Vigilante};
+use lumen_core::{Config, Rect, Rotador};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tiny_skia::Pixmap;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
@@ -12,6 +14,7 @@ use winit::window::{Window, WindowId};
 
 enum Evento {
     Orden(Orden),
+    Cambio(Cambio),
     Salir,
 }
 
@@ -19,10 +22,15 @@ type Superficie = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
 struct App {
     cfg: Config,
+    ruta_cfg: PathBuf,
+    /// Tamaño del monitor principal en px (de `--monitor`/`$LUMEN_MONITOR`,
+    /// del comando `tamano` o, si no, del primer monitor detectado).
+    monitor: Option<(u32, u32)>,
+    vigilante: Option<Vigilante>,
     inicio: Instant,
     ventana: Option<Arc<Window>>,
     superficie: Option<Superficie>,
-    motor: Option<Motor>,
+    rotador: Option<Rotador>,
     pausado: bool,
     /// Hay que ejecutar un tick ya (primer cuadro, resize, redibujo, `sigue`).
     pendiente: bool,
@@ -31,50 +39,7 @@ struct App {
     error: Option<String>,
 }
 
-/// Primera escena `*.toml` de `carpeta` por orden alfabético.
-fn primera_escena(carpeta: &Path) -> Option<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(carpeta)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "toml"))
-        .collect();
-    v.sort();
-    v.into_iter().next()
-}
-
-fn construir_motor(cfg: &Config, ancho: u32, alto: u32) -> Motor {
-    let cargada = match primera_escena(&cfg.carpeta) {
-        Some(ruta) => Escena::cargar(&ruta).map(|e| (e, ruta)),
-        None => Err(format!(
-            "no hay escenas *.toml en {}",
-            cfg.carpeta.display()
-        )),
-    };
-    let (esc, dir) = match cargada {
-        Ok((e, ruta)) => (e, ruta.parent().map(Path::to_path_buf).unwrap_or_default()),
-        Err(e) => {
-            eprintln!("lumen: {e}; se muestra un cuadro negro");
-            let vacia = Escena::desde_str("").expect("escena vacía válida");
-            (vacia, cfg.carpeta.clone())
-        }
-    };
-    let motor = Motor::new(
-        &esc,
-        &dir,
-        ancho,
-        alto,
-        1.0,
-        cfg.fps_max,
-        semilla_aleatoria(),
-    );
-    for a in motor.avisos() {
-        eprintln!("lumen: {a}");
-    }
-    motor
-}
-
-/// Semilla aleatoria no nula; se fija al crear el motor para que
-/// `redimensionar` conserve el mismo cielo.
+/// Semilla base del rotador; de ella salen las semillas de cada carga de escena.
 fn semilla_aleatoria() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -108,8 +73,7 @@ struct Reuso {
 }
 
 /// `false` si el buffer no coincide con el tamaño del motor (hay que repintar entero).
-fn presentar(sup: &mut Superficie, motor: &Motor, rects: &[Rect], reuso: &mut Reuso) -> bool {
-    let marco = motor.marco();
+fn presentar(sup: &mut Superficie, marco: &Pixmap, rects: &[Rect], reuso: &mut Reuso) -> bool {
     let (w, h) = (marco.width(), marco.height());
     let mut buf = match sup.buffer_mut() {
         Ok(b) => b,
@@ -132,7 +96,7 @@ fn presentar(sup: &mut Superficie, motor: &Motor, rects: &[Rect], reuso: &mut Re
     match buf.age() {
         1 => zonas.extend_from_slice(rects),
         2 => zonas.extend(rects.iter().chain(previo.iter()).copied()),
-        _ => zonas.push(motor.rect_total()),
+        _ => zonas.push(Rect { x: 0, y: 0, w, h }),
     }
     zonas.retain_mut(|r| match r.recortar(w, h) {
         Some(c) => {
@@ -175,17 +139,46 @@ impl App {
         let (Some(nw), Some(nh)) = (NonZeroU32::new(tam.width), NonZeroU32::new(tam.height)) else {
             return;
         };
-        let (Some(motor), Some(sup)) = (self.motor.as_mut(), self.superficie.as_mut()) else {
+        let (Some(rot), Some(sup)) = (self.rotador.as_mut(), self.superficie.as_mut()) else {
             return;
         };
-        let tot = motor.rect_total();
+        let tot = rot.rect_total();
         if (tot.w, tot.h) != (tam.width, tam.height) {
-            motor.redimensionar(tam.width, tam.height);
+            rot.redimensionar(tam.width, tam.height);
             let _ = sup.resize(nw, nh);
             self.reuso.previo.clear();
         }
-        motor.forzar_completo();
+        rot.forzar_completo();
         self.pendiente = true;
+    }
+
+    /// Tamaño de la ventana: monitor × `escala`.
+    fn tamano_ventana(&self, mw: u32, mh: u32) -> PhysicalSize<u32> {
+        let esc = self.cfg.escala as f64;
+        PhysicalSize::new(
+            ((mw as f64 * esc).round() as u32).max(1),
+            ((mh as f64 * esc).round() as u32).max(1),
+        )
+    }
+
+    /// Pide a la ventana el tamaño de `self.monitor` × `escala`.
+    fn aplicar_tamano(&mut self) {
+        let (Some((mw, mh)), Some(v)) = (self.monitor, self.ventana.clone()) else {
+            return;
+        };
+        let tam = self.tamano_ventana(mw, mh);
+        // Si el sistema no lo aplica al instante, llegará un `Resized`.
+        if let Some(real) = v.request_inner_size(tam) {
+            self.redimensionar(real);
+        }
+    }
+
+    fn volcar_avisos(&mut self) {
+        if let Some(r) = self.rotador.as_mut() {
+            for a in r.avisos() {
+                eprintln!("lumen: {a}");
+            }
+        }
     }
 
     fn tiempo(&self) -> f64 {
@@ -198,21 +191,25 @@ impl ApplicationHandler<Evento> for App {
         if self.ventana.is_some() {
             return;
         }
-        let monitor = el
-            .primary_monitor()
-            .or_else(|| el.available_monitors().next());
-        let (mw, mh) = match monitor {
-            Some(m) => (m.size().width, m.size().height),
+        // En Wayland `primary_monitor()` devuelve None: la extensión pasa el
+        // tamaño con `--monitor`/`tamano`; si no, el primer monitor.
+        let (mw, mh) = match self.monitor {
+            Some(m) => m,
             None => {
-                eprintln!("lumen: no se detectó ningún monitor; se usa 1920x1080");
-                (1920, 1080)
+                let monitor = el
+                    .primary_monitor()
+                    .or_else(|| el.available_monitors().next());
+                match monitor {
+                    Some(m) => (m.size().width, m.size().height),
+                    None => {
+                        eprintln!("lumen: no se detectó ningún monitor; se usa 1920x1080");
+                        (1920, 1080)
+                    }
+                }
             }
         };
-        let esc = self.cfg.escala as f64;
-        let tam = PhysicalSize::new(
-            ((mw as f64 * esc).round() as u32).max(1),
-            ((mh as f64 * esc).round() as u32).max(1),
-        );
+        self.monitor = Some((mw, mh));
+        let tam = self.tamano_ventana(mw, mh);
         let attrs = Window::default_attributes()
             .with_title("lumen-renderer")
             .with_decorations(false)
@@ -246,9 +243,16 @@ impl ApplicationHandler<Evento> for App {
         if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
             let _ = sup.resize(nw, nh);
         }
-        let mut motor = construir_motor(&self.cfg, w, h);
-        motor.forzar_completo();
-        self.motor = Some(motor);
+        let t = self.tiempo();
+        self.rotador = Some(Rotador::new(
+            &self.cfg.carpeta,
+            &self.cfg,
+            w,
+            h,
+            t,
+            semilla_aleatoria(),
+        ));
+        self.volcar_avisos();
         self.superficie = Some(sup);
         self.ventana = Some(ventana);
         self.pendiente = true;
@@ -262,7 +266,63 @@ impl ApplicationHandler<Evento> for App {
                 self.pausado = false;
                 self.pendiente = true;
             }
-            Evento::Orden(o) => eprintln!("lumen: orden {o:?} aceptada (aún sin efecto)"),
+            Evento::Orden(Orden::Siguiente) => {
+                let t = self.tiempo();
+                if let Some(r) = self.rotador.as_mut() {
+                    r.siguiente(t);
+                }
+                self.volcar_avisos();
+                self.pendiente = true;
+            }
+            Evento::Orden(Orden::Recarga) => {
+                let t = self.tiempo();
+                if let Some(r) = self.rotador.as_mut() {
+                    r.recargar_lista(t);
+                    r.recargar_actual(t);
+                }
+                self.volcar_avisos();
+                self.pendiente = true;
+            }
+            Evento::Orden(Orden::Tamano(w, h)) => {
+                if self.monitor != Some((w, h)) {
+                    self.monitor = Some((w, h));
+                    self.aplicar_tamano();
+                }
+            }
+            Evento::Cambio(Cambio::Carpeta(rutas)) => {
+                let t = self.tiempo();
+                if let Some(r) = self.rotador.as_mut() {
+                    r.recargar_lista(t);
+                    if r.usa_archivo(&rutas) {
+                        r.recargar_actual(t);
+                    }
+                }
+                self.volcar_avisos();
+                self.pendiente = true;
+            }
+            Evento::Cambio(Cambio::Config) => {
+                let (cfg, avisos) = Config::cargar(&self.ruta_cfg);
+                for a in avisos {
+                    eprintln!("lumen: {a}");
+                }
+                let t = self.tiempo();
+                let escala = cfg.escala != self.cfg.escala;
+                let carpeta = cfg.carpeta != self.cfg.carpeta;
+                self.cfg = cfg;
+                if carpeta {
+                    if let Some(v) = self.vigilante.as_mut() {
+                        v.cambiar_carpeta(&self.cfg.carpeta);
+                    }
+                }
+                if escala {
+                    self.aplicar_tamano();
+                }
+                if let Some(r) = self.rotador.as_mut() {
+                    r.aplicar_config(&self.cfg, t);
+                }
+                self.volcar_avisos();
+                self.pendiente = true;
+            }
         }
     }
 
@@ -277,7 +337,7 @@ impl ApplicationHandler<Evento> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Some(m) = self.motor.as_mut() {
+                if let Some(m) = self.rotador.as_mut() {
                     m.forzar_completo();
                     self.pendiente = true;
                 }
@@ -288,23 +348,24 @@ impl ApplicationHandler<Evento> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let t = self.tiempo();
-        let (Some(motor), Some(sup)) = (self.motor.as_mut(), self.superficie.as_mut()) else {
+        let (Some(rot), Some(sup)) = (self.rotador.as_mut(), self.superficie.as_mut()) else {
             return;
         };
-        let vence = !self.pausado && motor.proximo_tick(t).is_some_and(|n| n <= t);
+        let vence = !self.pausado && rot.proximo_tick(t).is_some_and(|n| n <= t);
         if self.pendiente || vence {
             self.pendiente = false;
-            let rects = motor.tick(t);
-            if !rects.is_empty() && !presentar(sup, motor, &rects, &mut self.reuso) {
-                motor.forzar_completo();
+            let rects = rot.tick(t);
+            if !rects.is_empty() && !presentar(sup, rot.marco(), &rects, &mut self.reuso) {
+                rot.forzar_completo();
                 self.pendiente = true;
             }
         }
         let siguiente = if self.pausado {
             None
         } else {
-            motor.proximo_tick(t)
+            rot.proximo_tick(t)
         };
+        self.volcar_avisos();
         el.set_control_flow(match siguiente {
             Some(n) => despertar(self.inicio, n),
             None => ControlFlow::Wait,
@@ -312,7 +373,7 @@ impl ApplicationHandler<Evento> for App {
     }
 }
 
-pub fn ejecutar() -> Result<(), String> {
+pub fn ejecutar(monitor: Option<(u32, u32)>) -> Result<(), String> {
     let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         Some(x) => Path::new(&x).to_path_buf(),
         None => {
@@ -330,6 +391,7 @@ pub fn ejecutar() -> Result<(), String> {
     el.set_control_flow(ControlFlow::Wait);
 
     let proxy = el.create_proxy();
+    let proxy_vig = el.create_proxy();
     let _socket = match control::ruta_socket() {
         Some(ruta) => {
             let p = proxy.clone();
@@ -359,12 +421,27 @@ pub fn ejecutar() -> Result<(), String> {
         }
     });
 
+    let vigilante = {
+        let p = proxy_vig;
+        match Vigilante::new(&cfg.carpeta, &ruta_cfg, move |c| {
+            p.send_event(Evento::Cambio(c)).is_ok()
+        }) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                eprintln!("lumen: {e}; sin recarga en caliente");
+                None
+            }
+        }
+    };
     let mut app = App {
         cfg,
+        ruta_cfg,
+        monitor,
+        vigilante,
         inicio: Instant::now(),
         ventana: None,
         superficie: None,
-        motor: None,
+        rotador: None,
         pausado: false,
         pendiente: false,
         reuso: Reuso::default(),
