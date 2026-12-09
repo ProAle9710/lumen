@@ -1,10 +1,18 @@
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
+/// En Windows no hay socket: `Recarga` y `Tamano` no se construyen.
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Orden {
     Pausa,
@@ -13,6 +21,9 @@ pub enum Orden {
     Recarga,
     /// `tamano WxH`: tamaño en px del monitor principal (la extensión lo envía).
     Tamano(u32, u32),
+    /// Windows: la ventana ya no existe (Explorer se reinició); hay que recrearla.
+    #[cfg(windows)]
+    VentanaPerdida,
 }
 
 /// `WxH` con ambos lados en 1..=16384.
@@ -27,6 +38,7 @@ pub fn parsear_tamano(s: &str) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub fn parsear(linea: &str) -> Option<Orden> {
     let linea = linea.trim().to_lowercase();
     if let Some(resto) = linea.strip_prefix("tamano ") {
@@ -41,23 +53,27 @@ pub fn parsear(linea: &str) -> Option<Orden> {
     }
 }
 
+#[cfg(unix)]
 /// `$XDG_RUNTIME_DIR/lumen.sock`.
 pub fn ruta_socket() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
     Some(Path::new(&dir).join("lumen.sock"))
 }
 
+#[cfg(unix)]
 /// Borra el socket al soltarse, solo si sigue siendo el que creamos.
 pub struct Socket {
     ruta: PathBuf,
     id: (u64, u64),
 }
 
+#[cfg(unix)]
 fn identidad(ruta: &Path) -> Option<(u64, u64)> {
     let m = std::fs::symlink_metadata(ruta).ok()?;
     Some((m.dev(), m.ino()))
 }
 
+#[cfg(unix)]
 impl Drop for Socket {
     fn drop(&mut self) {
         if identidad(&self.ruta) == Some(self.id) {
@@ -66,8 +82,10 @@ impl Drop for Socket {
     }
 }
 
+#[cfg(unix)]
 const PLAZO: Duration = Duration::from_secs(2);
 
+#[cfg(unix)]
 fn atender(mut s: UnixStream, enviar: &(impl Fn(Orden) -> bool + ?Sized)) {
     let _ = s.set_read_timeout(Some(PLAZO));
     let _ = s.set_write_timeout(Some(PLAZO));
@@ -98,6 +116,7 @@ fn atender(mut s: UnixStream, enviar: &(impl Fn(Orden) -> bool + ?Sized)) {
 /// Crea el socket y lanza el hilo que lo atiende (un hilo corto por conexión).
 /// Si ya responde otra instancia, error `AddrInUse`; si es un socket huérfano, se borra.
 /// `enviar` entrega cada orden al bucle; devuelve `false` si el bucle ya no existe.
+#[cfg(unix)]
 pub fn escuchar(
     ruta: &Path,
     enviar: impl Fn(Orden) -> bool + Send + Sync + 'static,
@@ -129,7 +148,7 @@ pub fn escuchar(
     Ok(guardia)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

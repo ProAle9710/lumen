@@ -5,9 +5,7 @@
 //! Nunca se reinicia: si la población baja o se estanca, una "lluvia de
 //! semillas" siembra una mancha pequeña en una zona vacía cada cierto tiempo.
 
-use super::{
-    hash, num_rango, pasos_a_dar, texto_param, ComunCtx, Generador, Rejilla, Rng,
-};
+use super::{hash, num_rango, pasos_a_dar, texto_param, ComunCtx, Generador, Rejilla, Rng};
 
 /// Claves TOML propias de este modo (el aviso de desconocidas las consulta).
 pub(crate) const CLAVES: &[&str] = &[

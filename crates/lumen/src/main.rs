@@ -1,4 +1,12 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod bandeja;
 mod control;
+#[cfg(windows)]
+mod pausa;
+#[cfg(windows)]
+mod plataforma;
 mod render_cli;
 mod ventana;
 mod vigilante;
@@ -21,6 +29,8 @@ fn parsear_monitor(args: &[String]) -> Result<Option<(u32, u32)>, String> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    plataforma::iniciar_registro();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = if args.first().map(String::as_str) == Some("render") {
         render_cli::ejecutar(&args[1..])

@@ -272,6 +272,11 @@ impl Motor {
         }
     }
 
+    /// `true` si el marco aún no se ha pintado entero (primer cuadro, tras redimensionar).
+    pub fn pendiente_completo(&self) -> bool {
+        self.completo
+    }
+
     /// Equivale a crear un motor nuevo con el tamaño dado; el próximo `tick`
     /// devuelve la pantalla completa.
     pub fn redimensionar(&mut self, ancho: u32, alto: u32) {

@@ -269,6 +269,23 @@ impl Rotador {
         vec![total]
     }
 
+    /// Rect completo del marco actual SIN avanzar la simulación ni rotar (para
+    /// repintar en pausa). Solo si el marco nunca se pintó entero (primer cuadro,
+    /// tras redimensionar o recargar) pinta con `tick(t)`. Con un fundido en curso
+    /// equivale a `tick(t)`.
+    pub fn repintar(&mut self, t: f64) -> Vec<Rect> {
+        if self.fundido.is_some() {
+            return self.tick(t);
+        }
+        if let Some(m) = self.motor.as_mut() {
+            if m.pendiente_completo() {
+                m.tick(t);
+            }
+        }
+        self.completo = false;
+        vec![self.rect_total()]
+    }
+
     /// Marco actual. Durante un fundido es el marco ENTRANTE; el visible es
     /// `mezclar(congelado, marco, a)` según `fundido()`.
     pub fn marco(&self) -> &Pixmap {
@@ -443,6 +460,22 @@ mod tests {
 
     fn todo_negro(p: &Pixmap) -> bool {
         p.data().chunks(4).all(|c| c == [0, 0, 0, 255])
+    }
+
+    #[test]
+    fn repintar_no_cambia_marco_ni_estado() {
+        let d = dos();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 1), 64, 48, 0.0, 1);
+        r.tick(0.0);
+        let marco = r.marco().data().to_vec();
+        let prox = r.proximo_tick(1.0);
+        // Pasado el plazo de rotación, repintar no rota ni inicia fundido.
+        let rects = r.repintar(500.0);
+        assert_eq!(rects, vec![r.rect_total()]);
+        assert!(!r.en_fundido());
+        assert_eq!(r.marco().data(), &marco[..]);
+        assert_eq!(r.proximo_tick(1.0), prox);
+        assert_eq!(r.escena_actual(), Some("A"));
     }
 
     #[test]

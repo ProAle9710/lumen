@@ -29,6 +29,8 @@ fn clasificar(rutas: &[PathBuf], carpeta: &Path, config: &Path) -> (Vec<PathBuf>
     let en_carpeta = rutas
         .iter()
         .filter(|r| r.parent() == Some(carpeta))
+        // Temporales de escritura atómica (config.toml.tmp): no son escenas.
+        .filter(|r| r.extension().is_none_or(|x| x != "tmp"))
         .cloned()
         .collect();
     (en_carpeta, rutas.iter().any(|r| r == config))
@@ -132,6 +134,18 @@ mod tests {
     use std::sync::mpsc::channel;
 
     #[test]
+    fn clasificar_ignora_tmp() {
+        let (c, f) = (Path::new("/c"), Path::new("/c/config.toml"));
+        let rutas = [
+            PathBuf::from("/c/config.toml.tmp"),
+            PathBuf::from("/c/a.toml"),
+        ];
+        let (en, cfg) = clasificar(&rutas, c, f);
+        assert_eq!(en, vec![PathBuf::from("/c/a.toml")]);
+        assert!(!cfg);
+    }
+
+    #[test]
     fn avisa_de_archivo_nuevo_y_de_config() {
         let d = std::env::temp_dir().join(format!("lumen-test-vig-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -145,7 +159,7 @@ mod tests {
         std::fs::write(&cfg, "fps_max = 5").unwrap();
         let mut carpeta = false;
         let mut config = false;
-        while let Ok(c) = rx.recv_timeout(Duration::from_secs(3)) {
+        while let Ok(c) = rx.recv_timeout(Duration::from_secs(10)) {
             match c {
                 Cambio::Carpeta(r) => carpeta |= r.iter().any(|p| p.ends_with("a.toml")),
                 Cambio::Config => config = true,

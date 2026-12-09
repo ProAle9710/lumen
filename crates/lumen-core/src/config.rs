@@ -14,25 +14,53 @@ pub struct Config {
     pub orden: Orden,
     pub pausar_con_foco: bool,
     pub pausar_maximizada: bool,
+    /// Pausar con ahorro de batería (lo usa la extensión GNOME y el motor en Windows).
+    pub pausar_ahorro: bool,
     pub escala: f32,
     pub binario: PathBuf,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let home = std::env::var("HOME").ok();
+        let home = home();
         let exp = |s: &str| expandir_con(s, home.as_deref()).unwrap_or_else(|_| PathBuf::from(s));
+        let (carpeta, binario) = rutas_por_defecto(&exp);
         Config {
-            carpeta: exp("~/.local/share/lumen/escenas"),
+            carpeta,
             fps_max: 10,
             rotar_cada: 10,
             orden: Orden::Alfabetico,
             pausar_con_foco: false,
             pausar_maximizada: true,
+            pausar_ahorro: true,
             escala: 1.0,
-            binario: exp("~/.local/bin/lumen"),
+            binario,
         }
     }
+}
+
+/// Carpeta personal: `$HOME` (y `%USERPROFILE%` en Windows si falta).
+fn home() -> Option<String> {
+    let h = std::env::var("HOME").ok();
+    #[cfg(windows)]
+    let h = h.or_else(|| std::env::var("USERPROFILE").ok());
+    h
+}
+
+#[cfg(not(windows))]
+fn rutas_por_defecto(exp: &dyn Fn(&str) -> PathBuf) -> (PathBuf, PathBuf) {
+    (
+        exp("~/.local/share/lumen/escenas"),
+        exp("~/.local/bin/lumen"),
+    )
+}
+
+/// Windows: escenas junto al ejecutable.
+#[cfg(windows)]
+fn rutas_por_defecto(_exp: &dyn Fn(&str) -> PathBuf) -> (PathBuf, PathBuf) {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lumen.exe"));
+    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    (dir.join("escenas"), exe)
 }
 
 /// Expande un `~` inicial con `home`. Sin `home`, deja la ruta tal cual y avisa.
@@ -41,6 +69,7 @@ fn expandir_con(s: &str, home: Option<&str>) -> Result<PathBuf, String> {
         Some("")
     } else {
         s.strip_prefix("~/")
+            .or_else(|| s.strip_prefix("~\\").filter(|_| cfg!(windows)))
     };
     match (resto, home) {
         (Some(r), Some(h)) => Ok(if r.is_empty() {
@@ -56,7 +85,7 @@ fn expandir_con(s: &str, home: Option<&str>) -> Result<PathBuf, String> {
 }
 
 fn expandir(s: &str, avisos: &mut Vec<String>) -> PathBuf {
-    match expandir_con(s, std::env::var("HOME").ok().as_deref()) {
+    match expandir_con(s, home().as_deref()) {
         Ok(p) => p,
         Err(e) => {
             avisos.push(e);
@@ -157,6 +186,7 @@ impl Config {
         for (clave, campo) in [
             ("pausar_con_foco", &mut cfg.pausar_con_foco),
             ("pausar_maximizada", &mut cfg.pausar_maximizada),
+            ("pausar_ahorro", &mut cfg.pausar_ahorro),
         ] {
             if let Some(v) = tabla.get(clave) {
                 match v.as_bool() {
@@ -209,6 +239,94 @@ fn ajustar(nombre: &str, v: i64, min: i64, max: i64, avisos: &mut Vec<String>) -
     aj as u32
 }
 
+/// Cadena TOML segura para un valor de texto (literal si se puede, si no escapada).
+pub fn toml_cadena(s: &str) -> String {
+    if s.contains(['\'', '\n', '\r']) {
+        let mut o = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '"' => o.push_str("\\\""),
+                '\\' => o.push_str("\\\\"),
+                '\n' => o.push_str("\\n"),
+                '\r' => o.push_str("\\r"),
+                c => o.push(c),
+            }
+        }
+        o.push('"');
+        o
+    } else {
+        format!("'{s}'")
+    }
+}
+
+/// Devuelve `texto` con `clave = valor` actualizada o añadida, conservando el
+/// resto (comentarios, otras claves, tablas). Las claves nuevas van antes de la
+/// primera tabla `[...]`; solo se busca la clave en el nivel superior.
+pub fn con_clave(texto: &str, clave: &str, valor: &str) -> String {
+    let nl = if texto.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lineas: Vec<&str> = texto.split_inclusive('\n').collect();
+    let tabla = lineas
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .unwrap_or(lineas.len());
+    let nueva = |fin: &str| format!("{clave} = {valor}{fin}");
+    let existente = lineas[..tabla].iter().position(|l| {
+        l.trim_start()
+            .strip_prefix(clave)
+            .is_some_and(|r| r.trim_start().starts_with('='))
+    });
+    let mut salida: Vec<String> = lineas.drain(..).map(str::to_owned).collect();
+    match existente {
+        Some(i) => {
+            let fin = if salida[i].ends_with("\r\n") {
+                "\r\n"
+            } else if salida[i].ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            salida[i] = nueva(fin);
+        }
+        None => {
+            // Tras la última línea no vacía previa a la primera tabla.
+            let mut pos = tabla;
+            while pos > 0 && salida[pos - 1].trim().is_empty() {
+                pos -= 1;
+            }
+            if pos > 0 && !salida[pos - 1].ends_with('\n') {
+                salida[pos - 1].push_str(nl);
+            }
+            salida.insert(pos, nueva(nl));
+        }
+    }
+    salida.concat()
+}
+
+/// Actualiza o añade `clave = valor` en el archivo de configuración (lo crea,
+/// con su directorio, si no existe).
+pub fn guardar_clave(ruta: &Path, clave: &str, valor: &str) -> Result<(), String> {
+    let actual = match std::fs::metadata(ruta) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        _ => {
+            let b = crate::archivo::leer_limitado(ruta, crate::MAX_ARCHIVO)?;
+            String::from_utf8(b).map_err(|_| format!("{} no es UTF-8 válido", ruta.display()))?
+        }
+    };
+    if let Some(dir) = ruta.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    // Escritura atómica: el vigilante nunca ve un archivo a medias.
+    let mut nombre = ruta.file_name().unwrap_or_default().to_os_string();
+    nombre.push(".tmp");
+    let tmp = ruta.with_file_name(nombre);
+    let res = std::fs::write(&tmp, con_clave(&actual, clave, valor))
+        .and_then(|()| std::fs::rename(&tmp, ruta));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res.map_err(|e| format!("{}: {e}", ruta.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +345,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn config_defaults() {
         let (c, avisos) = Config::desde_str("");
@@ -241,7 +360,7 @@ mod tests {
         assert_eq!(c.fps_max, 10);
         assert_eq!(c.rotar_cada, 10);
         assert_eq!(c.orden, Orden::Alfabetico);
-        assert!(!c.pausar_con_foco && c.pausar_maximizada);
+        assert!(!c.pausar_con_foco && c.pausar_maximizada && c.pausar_ahorro);
         assert_eq!(c.escala, 1.0);
     }
 
@@ -320,5 +439,71 @@ mod tests {
         let (c, avisos) = Config::cargar(Path::new("/no/existe/config.toml"));
         assert_eq!(c, Config::default());
         assert!(avisos.is_empty());
+    }
+
+    #[test]
+    fn con_clave_actualiza_y_conserva() {
+        let t = "# hola\nfps_max = 10 # x\nrotar_cada = 5\n";
+        assert_eq!(
+            con_clave(t, "fps_max", "30"),
+            "# hola\nfps_max = 30\nrotar_cada = 5\n"
+        );
+        // Una clave con prefijo común no se confunde.
+        assert_eq!(
+            con_clave("fps_max_x = 1\n", "fps_max", "3"),
+            "fps_max_x = 1\nfps_max = 3\n"
+        );
+    }
+
+    #[test]
+    fn con_clave_inserta_antes_de_tabla() {
+        let t = "fps_max = 10\n\n[monitores]\nHDMI-1 = \"x\"\n";
+        assert_eq!(
+            con_clave(t, "rotar_cada", "0"),
+            "fps_max = 10\nrotar_cada = 0\n\n[monitores]\nHDMI-1 = \"x\"\n"
+        );
+        // Una clave igual dentro de una tabla no se toca.
+        let t = "[monitores]\nfps_max = 1\n";
+        assert_eq!(
+            con_clave(t, "fps_max", "2"),
+            "fps_max = 2\n[monitores]\nfps_max = 1\n"
+        );
+    }
+
+    #[test]
+    fn con_clave_vacio_sin_salto_y_crlf() {
+        assert_eq!(con_clave("", "a", "1"), "a = 1\n");
+        assert_eq!(con_clave("b = 2", "a", "1"), "b = 2\na = 1\n");
+        assert_eq!(
+            con_clave("b = 2\r\nc = 3\r\n", "a", "1"),
+            "b = 2\r\nc = 3\r\na = 1\r\n"
+        );
+        assert_eq!(
+            con_clave("a = 0\r\nb = 2\r\n", "a", "1"),
+            "a = 1\r\nb = 2\r\n"
+        );
+    }
+
+    #[test]
+    fn toml_cadena_ida_y_vuelta() {
+        for s in [r"C:\Users\a b\escenas", "it's", "l1\nl2 \"q\" \\"] {
+            let (c, avisos) = Config::desde_str(&format!("carpeta = {}\n", toml_cadena(s)));
+            assert!(avisos.is_empty(), "{avisos:?}");
+            assert_eq!(c.carpeta, PathBuf::from(s));
+        }
+    }
+
+    #[test]
+    fn guardar_clave_crea_directorio_y_recarga() {
+        let d = std::env::temp_dir().join(format!("lumen-test-gc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let r = d.join("sub/config.toml");
+        guardar_clave(&r, "pausar_ahorro", "false").unwrap();
+        guardar_clave(&r, "fps_max", "15").unwrap();
+        guardar_clave(&r, "fps_max", "30").unwrap();
+        let c = Config::recargar(&r).unwrap().0;
+        assert!(!c.pausar_ahorro);
+        assert_eq!(c.fps_max, 30);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

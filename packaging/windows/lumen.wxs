@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Lumen" Manufacturer="DarkWare" Version="$(Version)"
+           UpgradeCode="6F1B7C2E-3A54-4D8B-9E0A-5C2D71B8A4F3"
+           Scope="perMachine" InstallerVersion="500" Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="Ya hay instalada una versión más reciente de Lumen." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="LumenIcon.ico" SourceFile="$(sys.SOURCEFILEDIR)lumen.ico" />
+    <Property Id="ARPPRODUCTICON" Value="LumenIcon.ico" />
+
+    <!-- Cierra lumen.exe en ejecución al instalar/desinstalar -->
+    <util:CloseApplication Id="CerrarLumen" Target="lumen.exe" CloseMessage="yes"
+                           RebootPrompt="no" TerminateProcess="0" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Lumen" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MenuLumen" Name="Lumen" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Lumen" Level="1">
+      <ComponentGroupRef Id="Binario" />
+      <ComponentGroupRef Id="Escenas" />
+      <ComponentRef Id="AccesoDirecto" />
+      <ComponentRef Id="InicioAutomatico" />
+    </Feature>
+
+    <ComponentGroup Id="Binario" Directory="INSTALLFOLDER">
+      <Component Id="LumenExe">
+        <File Id="LumenExeFile" Source="$(BinDir)\lumen.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Escenas" Directory="INSTALLFOLDER">
+      <Files Include="$(sys.SOURCEFILEDIR)..\..\escenas\**" Subdirectory="escenas" />
+    </ComponentGroup>
+
+    <Component Id="AccesoDirecto" Directory="MenuLumen">
+      <Shortcut Id="AtajoLumen" Name="Lumen" Target="[#LumenExeFile]"
+                WorkingDirectory="INSTALLFOLDER" Icon="LumenIcon.ico" />
+      <RemoveFolder Id="QuitarMenuLumen" On="uninstall" />
+      <RegistryValue Root="HKLM" Key="Software\DarkWare\Lumen" Name="atajo" Type="integer"
+                     Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="InicioAutomatico" Directory="INSTALLFOLDER">
+      <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="Lumen" Type="string" Value="&quot;[INSTALLFOLDER]lumen.exe&quot;"
+                     KeyPath="yes" />
+    </Component>
+
+    <!-- Lanzar la app al terminar la instalación, en la UI y sin elevar (no en modo silencioso) -->
+    <Property Id="WixShellExecTarget" Value="[#LumenExeFile]" />
+    <CustomAction Id="LanzarLumen" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec"
+                  Impersonate="yes" Return="ignore" />
+    <InstallUISequence>
+      <Custom Action="LanzarLumen" After="ExecuteAction" Condition="NOT Installed AND NOT REMOVE" />
+    </InstallUISequence>
+  </Package>
+</Wix>

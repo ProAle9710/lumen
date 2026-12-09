@@ -1,0 +1,87 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Compilar
+        run: cargo build --release -p lumen --locked
+
+      - name: Tests
+        run: cargo test --workspace --locked --release
+
+      - name: Instalar WiX v5
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+
+      - name: Calcular versión
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+            V="${V%%-*}"
+          else
+            V="0.0.$(( GITHUB_RUN_NUMBER % 65535 ))"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Construir MSI
+        shell: bash
+        run: |
+          wix build packaging/windows/lumen.wxs -arch x64 -ext WixToolset.Util.wixext \
+            -d Version=${{ steps.ver.outputs.version }} -d BinDir="$GITHUB_WORKSPACE/target/release" \
+            -o Lumen-${{ steps.ver.outputs.version }}-x64.msi
+
+      - name: Comprobar MSI
+        shell: pwsh
+        run: Get-Item Lumen-*.msi | Format-List Name,Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-msi
+          path: Lumen-*.msi
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Lumen-msi
+
+      - name: Publicar release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          PRE=""
+          if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then PRE="--prerelease"; fi
+          cat > notas.md <<'NOTAS'
+          Prerelease sin firmar: Windows SmartScreen avisará (Más información → Ejecutar de todas formas). Registro en %LOCALAPPDATA%\Lumen\lumen.log. Opciones en el icono de la bandeja.
+          NOTAS
+          sed -i 's/^ *//' notas.md
+          gh release create "$TAG" Lumen-*.msi --title "Lumen $TAG" --notes-file notas.md --generate-notes $PRE --repo "$GITHUB_REPOSITORY"
