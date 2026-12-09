@@ -124,8 +124,9 @@ install.sh
       fn proximo_cambio(&self, t: f64) -> Option<f64>;
       /// Avanza el estado a t y añade los rects que cambian (posición vieja y nueva).
       fn actualizar(&mut self, t: f64, sucio: &mut Vec<Rect>);
-      /// Pinta los elementos animados que tocan `recorte`, recortando a él.
-      fn pintar(&self, marco: &mut tiny_skia::Pixmap, recorte: &Rect);
+      /// Pinta los elementos que tocan `recorte` en `lienzo`, un pixmap del tamaño de `recorte`
+      /// cuyo píxel (0,0) es el (recorte.x, recorte.y) de pantalla (dibujar con translate(-x,-y)).
+      fn pintar(&self, lienzo: &mut tiny_skia::Pixmap, recorte: &Rect);
       /// fps que pide la capa (se limita a fps_max).
       fn fps(&self) -> u32;
   }
@@ -137,7 +138,9 @@ install.sh
       pub fn proximo_tick(&self, t: f64) -> Option<f64>;
       pub fn tick(&mut self, t: f64) -> Vec<Rect>;        // ya fusionados (max 32), recortados a pantalla
       pub fn marco(&self) -> &tiny_skia::Pixmap;
-      pub fn redimensionar(&mut self, ancho: u32, alto: u32);
+      pub fn redimensionar(&mut self, ancho: u32, alto: u32); // el siguiente tick devuelve [rect_total()]
+      pub fn rect_total(&self) -> Rect;
+      pub fn forzar_completo(&mut self);
       pub fn render_completo(esc: &Escena, dir: &Path, ancho: u32, alto: u32, semilla: u64, t: f64) -> tiny_skia::Pixmap; // referencia para tests
   }
   ```
