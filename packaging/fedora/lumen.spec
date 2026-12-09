@@ -16,6 +16,8 @@ BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  gcc
 BuildRequires:  desktop-file-utils
+BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  pkgconf-pkg-config
 Requires:       gnome-shell
 
 %description

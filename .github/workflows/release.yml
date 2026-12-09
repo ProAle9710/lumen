@@ -68,7 +68,7 @@ jobs:
       contents: read
     steps:
       - name: Dependencias
-        run: dnf install -y rpm-build cargo rust gcc git tar gzip desktop-file-utils
+        run: dnf install -y rpm-build cargo rust gcc git tar gzip desktop-file-utils wayland-devel pkgconf-pkg-config
 
       - uses: actions/checkout@v4
 
