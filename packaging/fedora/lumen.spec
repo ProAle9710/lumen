@@ -8,7 +8,7 @@ Name:           lumen
 Version:        %{ver}
 Release:        1%{?dist}
 Summary:        Fondo de escritorio animado para GNOME
-License:        LicenseRef-Proprietary
+License:        MIT
 URL:            https://github.com/ProAle9710/lumen
 Source0:        lumen-%{version}.tar.gz
 
@@ -37,7 +37,7 @@ install -Dm0755 target/release/lumen %{buildroot}%{_bindir}/lumen
 
 ext=%{buildroot}%{_datadir}/gnome-shell/extensions/lumen@darkware
 install -d "$ext"
-for f in extension.js prefs.js toml.js escena-toml.js metadata.json; do
+for f in extension.js prefs.js toml.js escena-toml.js region.js metadata.json; do
     install -m0644 gnome-extension/lumen@darkware/$f "$ext/$f"
 done
 
@@ -55,6 +55,7 @@ install -Dm0644 gnome-extension/lumen.desktop %{buildroot}%{_datadir}/applicatio
 desktop-file-validate %{buildroot}%{_datadir}/applications/lumen.desktop
 
 %files
+%license LICENSE
 %{_bindir}/lumen
 %{_datadir}/gnome-shell/extensions/lumen@darkware/
 %{_datadir}/lumen/
@@ -64,5 +65,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lumen.desktop
 %{_datadir}/applications/lumen.desktop
 
 %changelog
+* Sun Dec 13 2026 Lumen <noreply@github.com> - 0.2.0-1
+- Escenas ASCII 3D y de movimiento nuevas (sólidos, planeta, lava, océano, fuego, acuario) y retirada de los autómatas
+- Opción experimental solo_visible (desactivada por defecto)
+- Licencia MIT
+
 * Wed Dec 09 2026 Lumen <noreply@example.com> - %{version}-1
 - Paquete inicial

@@ -1,0 +1,107 @@
+# Lumen
+
+Fondo de escritorio animado, nativo y escrito en Rust, para GNOME (Wayland) y Windows. Las escenas son arte ASCII que se dibuja a pocos fotogramas por segundo y solo redibuja las celdas que cambian, así que el consumo de CPU y batería es muy bajo.
+
+## Capturas
+
+| | |
+|---|---|
+| ![Toro](docs/capturas/toro.png) | ![Sólidos](docs/capturas/solidos.png) |
+| ![Planeta](docs/capturas/planeta.png) | ![Océano](docs/capturas/oceano.png) |
+| ![Acuario](docs/capturas/acuario.png) | ![Fuego](docs/capturas/fuego.png) |
+| ![Laberinto](docs/capturas/laberinto.png) | ![Plasma](docs/capturas/plasma.png) |
+
+## Instalación
+
+### Fedora (GNOME)
+
+1. Descarga el RPM más reciente desde [Releases](https://github.com/ProAle9710/lumen/releases).
+2. Instálalo y habilita la extensión:
+
+```sh
+sudo dnf install ./lumen-*.rpm
+gnome-extensions enable lumen@darkware
+```
+
+3. Cierra sesión y vuelve a entrar.
+
+### Windows
+
+Descarga el MSI desde [Releases](https://github.com/ProAle9710/lumen/releases) y ejecútalo. El instalador no está firmado, así que SmartScreen mostrará un aviso: pulsa «Más información» y «Ejecutar de todas formas».
+
+## Configuración
+
+Lumen lee `~/.config/lumen/config.toml`. Todas las claves son opcionales:
+
+| Clave | Por defecto | Descripción |
+|---|---|---|
+| `carpeta` | `/usr/share/lumen/escenas` (o `~/.local/share/lumen/escenas` si existe) | Carpeta con las escenas `.toml`. |
+| `binario` | `/usr/bin/lumen` | Ruta del motor. |
+| `fps_max` | `10` | Tope de fotogramas por segundo (1–60). |
+| `rotar_cada` | `10` | Minutos entre escenas; `0` desactiva la rotación (0–1440). |
+| `orden` | `"alfabetico"` | `"alfabetico"` o `"aleatorio"`. |
+| `escala` | `1.0` | Resolución de dibujo (0.25–1.0). |
+| `pausar_con_foco` | `false` | Pausa mientras hay una ventana con foco. |
+| `pausar_maximizada` | `true` | Pausa si una ventana maximizada tapa el fondo. |
+| `solo_visible` | `false` | Experimental, solo GNOME: pinta solo la parte del fondo que no tapan las ventanas. Con ventanas translúcidas (p. ej. terminales con transparencia) se ve el fondo congelado detrás. |
+| `pausar_ahorro` | `true` | Pausa con el ahorro de batería activo. |
+
+En Windows las escenas se buscan en la carpeta `escenas` junto al ejecutable.
+
+## Crear una escena
+
+Una escena es un archivo `.toml` en la carpeta de escenas. Ejemplo mínimo:
+
+```toml
+nombre = "Mi toro"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "toro"
+escala = 2                  # celda = 8 * escala px
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+velocidad = 0.35
+```
+
+Cada modo acepta sus propios parámetros; los de cada uno están en las escenas de ejemplo de `escenas/`. Modos disponibles:
+
+- `campo`: nubes de ruido fractal que se desplazan.
+- `lluvia`: columnas de caracteres que caen con estela.
+- `vida`: autómata tipo Vida con regla configurable.
+- `cerebro`: Brian's Brain.
+- `hormiga`: hormigas de Langton.
+- `elemental`: autómata celular 1D de Wolfram.
+- `ciclico`: autómata cíclico que genera espirales.
+- `reaccion`: reacción-difusión de Gray-Scott.
+- `plasma`: plasma clásico de senos.
+- `interferencia`: ondas circulares con efecto moiré.
+- `toro`: donut 3D giratorio.
+- `laberinto`: se genera, se resuelve y se disuelve.
+- `solidos`: sólidos platónicos girando.
+- `planeta`: esfera con continentes, nubes y luz.
+- `lava`: lámpara de lava.
+- `oceano`: mar nocturno en líneas.
+- `fuego`: fogata o franja de llamas.
+- `acuario`: peces, burbujas y algas.
+
+Para una vista previa sin tocar el fondo:
+
+```sh
+lumen render mi-escena.toml --segundos 10 --ancho 1280 --alto 720 --salida /tmp/vista
+```
+
+Genera una secuencia de PNG en la carpeta indicada.
+
+## Compilar desde el código
+
+```sh
+cargo build --release -p lumen          # binario en target/release/lumen
+packaging/fedora/build-rpm.sh 0.2.0     # RPM en target/rpm/
+```
+
+## Licencia
+
+[MIT](LICENSE)
