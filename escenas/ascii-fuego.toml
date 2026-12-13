@@ -9,6 +9,7 @@ color = "#ffffff"
 brillo = [0.1, 0.65]
 fps = 15
 ancho = 0.35                # fracción del ancho de pantalla (1.0 = franja a todo lo ancho)
+base = 0.78                 # fracción del alto donde se apoyan los leños (deja sitio al dock: 1.0 = pegado al borde)
 altura = 0.45               # fracción del alto de pantalla que alcanzan las llamas
 velocidad = 1.0             # multiplicador de la velocidad de las llamas
 chispas = true              # chispas sueltas que suben y se apagan

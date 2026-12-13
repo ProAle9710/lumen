@@ -9,7 +9,7 @@ use super::{
 use std::f64::consts::TAU;
 
 /// Claves TOML propias de este modo.
-pub(crate) const CLAVES: &[&str] = &["ancho", "altura", "velocidad", "chispas", "rampa"];
+pub(crate) const CLAVES: &[&str] = &["ancho", "altura", "velocidad", "chispas", "rampa", "base"];
 
 const RAMPA_FUEGO: &str = " .:'+*#%@";
 /// Valor en [0, 1) independiente derivado de un hash y un índice.
@@ -25,6 +25,8 @@ struct Fuego {
     semilla: u64,
     ancho: f64,
     altura: f64,
+    /// Fracción del alto donde se apoyan los leños.
+    base: f64,
     vel: f64,
     chispas: bool,
     rampa: Vec<u8>,
@@ -63,6 +65,7 @@ pub(crate) fn nuevo(
         semilla: ctx.semilla,
         ancho: num_rango(p, "ancho", 0.35, 0.05, 1.0, avisos),
         altura: num_rango(p, "altura", 0.45, 0.05, 1.0, avisos),
+        base: num_rango(p, "base", 0.78, 0.3, 1.0, avisos),
         vel: num_rango(p, "velocidad", 1.0, 0.0, 10.0, avisos),
         chispas: bool_param(p, "chispas", true, avisos),
         rampa: rampa_valida(p, avisos),
@@ -74,9 +77,11 @@ impl Generador for Fuego {
         let ts = j as f64 / self.fps as f64 * self.vel;
         let (cols, filas) = (rej.cols, rej.filas);
         rej.limpiar();
-        // La llama nace sobre los leños (2 filas) y llega a `altura`.
-        let base = filas - 3;
-        let hmax = (self.altura * filas as f64).max(4.0);
+        // Última fila de la fogata (brasas); por debajo no se dibuja nada.
+        let fondo = ((self.base * filas as f64).round() as i32 - 1).clamp(4, filas - 1);
+        // La llama nace sobre los leños (2 filas) y llega a `altura`, sin salirse por arriba.
+        let base = fondo - 2;
+        let hmax = (self.altura * filas as f64).max(4.0).min(base as f64);
         let semi = self.ancho * cols as f64 / 2.0;
         let centro = cols as f64 / 2.0;
         let n = self.rampa.len();
@@ -133,7 +138,7 @@ impl Generador for Fuego {
             (centro + mitad).min(cols as f64 - 1.0) as i32,
         );
         for x in x0..=x1 {
-            rej.set(x, filas - 2, b"_/\\_"[(x - x0).rem_euclid(4) as usize], 3);
+            rej.set(x, fondo - 1, b"_/\\_"[(x - x0).rem_euclid(4) as usize], 3);
             // Titileo continuo: interpola entre hashes de instantes vecinos.
             let tt = ts * 4.0;
             let i0 = tt.floor();
@@ -145,7 +150,7 @@ impl Generador for Fuego {
                 _ => b'=',
             };
             let nv = 1 + (br * 6.0) as u8;
-            rej.set(x, filas - 1, c, nv);
+            rej.set(x, fondo, c, nv);
         }
 
         if self.chispas {
@@ -159,7 +164,7 @@ impl Generador for Fuego {
                 let x0 = centro + (unitario(h0) - 0.5) * 2.0 * semi.min(centro) * 0.8;
                 let deriva = (unit2(h0, 7) - 0.5) * 6.0;
                 let x = x0 + deriva * f + (f * TAU * 1.5 + unit2(h0, 13) * TAU).sin() * 1.5;
-                let y = (filas - 1) as f64 - f * alto_vuelo - 1.0;
+                let y = fondo as f64 - f * alto_vuelo - 1.0;
                 // Aparece y se apaga suavemente.
                 let br = (f * std::f64::consts::PI).sin().sqrt() * (1.0 - f);
                 let nivel = (1.0 + br * 4.0 * 1.6).min(5.0) as u8;
@@ -215,7 +220,7 @@ mod tests {
             prev = ra.celdas.clone();
         }
         // La parte alta de la pantalla queda vacía.
-        assert!(ra.celdas[..120 * 20].iter().all(|c| c.1 == 0));
+        assert!(ra.celdas[..120 * 8].iter().all(|c| c.1 == 0));
     }
 
     #[test]
@@ -226,6 +231,18 @@ mod tests {
     #[test]
     fn franja_determinista_visible_y_suave() {
         comprobar("ancho = 1.0");
+    }
+
+    #[test]
+    fn por_debajo_de_la_base_queda_vacio() {
+        let mut g = gen_con("");
+        let mut r = Rejilla::nueva(120, 68);
+        for j in [0, 7, 40] {
+            g.calcular(j, &mut r);
+            // base = 0.78 → última fila dibujada: 52.
+            assert!(r.celdas[53 * 120..].iter().all(|c| c.1 == 0));
+            assert!(r.celdas[..53 * 120].iter().any(|c| c.1 >= 6));
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use super::{entero_rango, hash, mezcla, num_rango, unitario, ComunCtx, Generador
 use std::f64::consts::TAU;
 
 /// Claves TOML propias de este modo.
-pub(crate) const CLAVES: &[&str] = &["peces", "burbujas", "algas", "velocidad"];
+pub(crate) const CLAVES: &[&str] = &["peces", "burbujas", "algas", "velocidad", "suelo"];
 
 /// Margen fuera de pantalla por cada lado (mayor que el pez más ancho).
 const MARGEN: f64 = 26.0;
@@ -111,6 +111,8 @@ struct Acuario {
     semilla: u64,
     vel: f64,
     burbujas: bool,
+    /// Fila de la arena (última fila dibujada).
+    fondo: i32,
     algas: Vec<(i32, i32, f64)>,
     peces: Vec<Pez>,
     sprites: Vec<Sprite>,
@@ -139,6 +141,8 @@ pub(crate) fn nuevo(
             true
         }),
     };
+    let suelo = num_rango(p, "suelo", 0.88, 0.5, 1.0, avisos);
+    let fondo = ((suelo * ctx.filas as f64).round() as i32 - 1).clamp(8, ctx.filas - 1);
     let s = ctx.semilla;
     let cols = ctx.cols as f64;
 
@@ -166,7 +170,7 @@ pub(crate) fn nuevo(
     // coprimo para que no queden ordenados por profundidad.
     let n = peces.len().max(1);
     let tope = 1.0;
-    let total = (ctx.filas as f64 - 5.0 - tope).max(1.0);
+    let total = (fondo as f64 - 4.0 - tope).max(1.0);
     let banda_h = (total / n as f64).max(1.0);
     let paso = (n / 2 + 1..n + n / 2 + 2)
         .find(|&k| mcd(k, n) == 1)
@@ -190,6 +194,7 @@ pub(crate) fn nuevo(
         semilla: s,
         vel,
         burbujas,
+        fondo,
         algas,
         peces,
         sprites: ESPECIES.iter().map(|a| crear_sprite(a)).collect(),
@@ -198,13 +203,14 @@ pub(crate) fn nuevo(
 
 impl Acuario {
     fn arena(&self, rej: &mut Rejilla) {
-        let (cols, filas) = (rej.cols, rej.filas);
+        let cols = rej.cols;
+        let fondo = self.fondo;
         for x in 0..cols {
             let h = hash(self.semilla, x as i64, -5, 0);
             let c = b".:,._~"[(h % 6) as usize];
-            rej.set(x, filas - 1, c, 3);
+            rej.set(x, fondo, c, 3);
             if (h >> 8).is_multiple_of(5) {
-                rej.set(x, filas - 2, b".,`"[((h >> 16) % 3) as usize], 2);
+                rej.set(x, fondo - 1, b".,`"[((h >> 16) % 3) as usize], 2);
             }
         }
         // Algunas piedras.
@@ -212,18 +218,18 @@ impl Acuario {
             let h = hash(self.semilla, k as i64, -6, 0);
             let x = (unitario(h) * (cols - 4).max(1) as f64) as i32 + 1;
             if h >> 40 & 1 == 0 {
-                rej.set(x, filas - 2, b'(', 4);
-                rej.set(x + 1, filas - 2, b'_', 4);
-                rej.set(x + 2, filas - 2, b')', 4);
+                rej.set(x, fondo - 1, b'(', 4);
+                rej.set(x + 1, fondo - 1, b'_', 4);
+                rej.set(x + 2, fondo - 1, b')', 4);
             } else {
-                rej.set(x, filas - 2, b'o', 4);
-                rej.set(x + 1, filas - 2, b'O', 4);
+                rej.set(x, fondo - 1, b'o', 4);
+                rej.set(x + 1, fondo - 1, b'O', 4);
             }
         }
     }
 
     fn algas(&self, ts: f64, rej: &mut Rejilla) {
-        let suelo = rej.filas - 2;
+        let suelo = self.fondo - 1;
         for &(x, alto, fase) in &self.algas {
             for r in 1..=alto {
                 let k = r as f64 / alto as f64;
@@ -235,8 +241,8 @@ impl Acuario {
     }
 
     fn burbujas(&self, ts: f64, rej: &mut Rejilla) {
-        let (cols, filas) = (rej.cols, rej.filas);
-        let recorrido = (filas - 1) as f64;
+        let cols = rej.cols;
+        let recorrido = self.fondo as f64;
         for fte in 0..FUENTES {
             let hx = hash(self.semilla, fte, -7, 0);
             let xb = 2.0 + unitario(hx) * (cols - 4).max(1) as f64;
@@ -249,7 +255,7 @@ impl Acuario {
                 let x0 = xb + (unitario(hc) - 0.5) * 3.0;
                 let x = x0 + (f * TAU * 3.0 + unit2(hc, 9) * TAU).sin() * 1.2;
                 // Nace tapada por la arena y sale por arriba.
-                let y = filas as f64 - f * (recorrido + 2.0);
+                let y = (self.fondo + 1) as f64 - f * (recorrido + 2.0);
                 let c = if f < 0.35 {
                     b'.'
                 } else if f < 0.7 {
@@ -257,7 +263,9 @@ impl Acuario {
                 } else {
                     b'O'
                 };
-                rej.set(x.round() as i32, y.floor() as i32, c, 5);
+                if (y.floor() as i32) < self.fondo {
+                    rej.set(x.round() as i32, y.floor() as i32, c, 5);
+                }
             }
         }
     }
@@ -444,6 +452,18 @@ mod tests {
                 .collect();
             // Los que tienen ojo lo llevan en la mitad derecha (cabeza en +x).
             assert!(ojos.iter().all(|&i| i * 2 >= s.ancho), "{arte:?}");
+        }
+    }
+
+    #[test]
+    fn por_debajo_del_suelo_queda_vacio() {
+        let mut g = gen_con("");
+        let mut r = Rejilla::nueva(120, 68);
+        for j in [0, 9, 60, 200] {
+            g.calcular(j, &mut r);
+            // suelo = 0.88 → arena en la fila 59.
+            assert!(r.celdas[60 * 120..].iter().all(|c| c.1 == 0));
+            assert!(r.celdas[..60 * 120].iter().any(|c| c.1 >= 6));
         }
     }
 

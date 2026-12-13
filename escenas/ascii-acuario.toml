@@ -11,4 +11,5 @@ fps = 15
 peces = 12                  # cantidad de peces (0-40); los del fondo son más tenues y lentos
 burbujas = true             # burbujas que suben desde el fondo
 algas = 6                   # cantidad de algas que se mecen (0-40)
+suelo = 0.88                # fracción del alto donde está la arena (deja sitio al dock: 1.0 = pegado al borde)
 velocidad = 1.0             # multiplicador de la velocidad de todo
