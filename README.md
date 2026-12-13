@@ -1,5 +1,7 @@
 # Lumen
 
+> **Sobre todo eficiente.**
+
 Fondo de escritorio animado, nativo y escrito en Rust, para GNOME (Wayland) y Windows. Las escenas son arte ASCII que se dibuja a pocos fotogramas por segundo y solo redibuja las celdas que cambian, así que el consumo de CPU y batería es muy bajo.
 
 ## Capturas
