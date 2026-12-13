@@ -1,0 +1,14 @@
+nombre = "ASCII Acuario"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "acuario"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+peces = 12                  # cantidad de peces (0-40); los del fondo son más tenues y lentos
+burbujas = true             # burbujas que suben desde el fondo
+algas = 6                   # cantidad de algas que se mecen (0-40)
+velocidad = 1.0             # multiplicador de la velocidad de todo

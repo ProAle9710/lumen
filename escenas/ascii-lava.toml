@@ -1,0 +1,14 @@
+nombre = "ASCII Lava"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "lava"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+gotas = 6                   # gotas que suben y bajan (1-12)
+velocidad = 0.15            # ritmo del movimiento (0 = quieto)
+tamano = 0.12               # radio medio de gota, fracción del alto
+# rampa = ".,-~:;=!*#$@"    # caracteres de menos a más brillo

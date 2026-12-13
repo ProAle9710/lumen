@@ -1,0 +1,15 @@
+nombre = "ASCII Fuego"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "fuego"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+ancho = 0.35                # fracción del ancho de pantalla (1.0 = franja a todo lo ancho)
+altura = 0.45               # fracción del alto de pantalla que alcanzan las llamas
+velocidad = 1.0             # multiplicador de la velocidad de las llamas
+chispas = true              # chispas sueltas que suben y se apagan
+# rampa = " .:'+*#%@"      # caracteres de menos a más denso

@@ -27,6 +27,12 @@ mod plasma;
 mod reaccion;
 mod toro;
 mod vida;
+mod solidos;
+mod planeta;
+mod lava;
+mod oceano;
+mod fuego;
+mod acuario;
 
 /// Niveles de brillo (1..=NIVELES; 0 = celda vacía).
 pub(crate) const NIVELES: u8 = 8;
@@ -127,6 +133,12 @@ fn claves(modo: &str) -> Option<&'static [&'static str]> {
         "interferencia" => interferencia::CLAVES,
         "toro" => toro::CLAVES,
         "laberinto" => laberinto::CLAVES,
+        "solidos" => solidos::CLAVES,
+        "planeta" => planeta::CLAVES,
+        "lava" => lava::CLAVES,
+        "oceano" => oceano::CLAVES,
+        "fuego" => fuego::CLAVES,
+        "acuario" => acuario::CLAVES,
         _ => return None,
     })
 }
@@ -146,6 +158,12 @@ fn constructor(modo: &str) -> Option<Constructor> {
         "interferencia" => interferencia::nuevo,
         "toro" => toro::nuevo,
         "laberinto" => laberinto::nuevo,
+        "solidos" => solidos::nuevo,
+        "planeta" => planeta::nuevo,
+        "lava" => lava::nuevo,
+        "oceano" => oceano::nuevo,
+        "fuego" => fuego::nuevo,
+        "acuario" => acuario::nuevo,
         _ => return None,
     })
 }

@@ -1,0 +1,15 @@
+nombre = "ASCII Sólidos"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "solidos"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+radio = 0.33                # fracción del alto de pantalla
+centro = [0.5, 0.5]         # fracción [x, y]
+velocidad = 0.35            # rad/s del giro
+cambio = 25                 # segundos entre un sólido y el siguiente (transición suave de ~2.5 s)
+# rampa = ".,-~:;=!*#$@"    # caracteres de menos a más luz

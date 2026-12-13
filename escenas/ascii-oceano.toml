@@ -1,0 +1,14 @@
+nombre = "ASCII Océano"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "oceano"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+horizonte = 0.4             # fila del horizonte, fracción del alto
+velocidad = 1.0             # ritmo de las olas (0 = quieto)
+altura = 0.12               # amplitud de las olas
+luna = true                 # luna tenue y su reflejo en el agua

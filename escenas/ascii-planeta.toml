@@ -1,0 +1,16 @@
+nombre = "ASCII Planeta"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "planeta"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+radio = 0.38                # fracción del alto de pantalla
+centro = [0.5, 0.5]         # fracción [x, y]
+velocidad = 0.12            # rad/s de rotación sobre su eje
+nubes = true                # capa de nubes que se mueve más rápido que la superficie
+# rampa_tierra = "-=+*#%@"  # caracteres de tierra, de menos a más luz
+# rampa_mar = ".,:;"        # caracteres de océano, de menos a más luz
