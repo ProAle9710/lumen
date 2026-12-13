@@ -51,6 +51,8 @@ pub struct Rotador {
     fundido: Option<Fundido>,
     proxima_rot: Option<f64>,
     completo: bool,
+    /// Región visible (coords del búfer) que heredan todas las escenas.
+    visible: Option<Vec<Rect>>,
     avisos: Vec<String>,
 }
 
@@ -111,6 +113,7 @@ impl Rotador {
             fundido: None,
             proxima_rot: None,
             completo: true,
+            visible: None,
             avisos: Vec::new(),
         };
         r.recargar_lista(t);
@@ -150,7 +153,13 @@ impl Rotador {
     fn instalar(&mut self, esc: &Escena, ruta: &Path, semilla: u64, fundir: bool, t: f64) {
         let dir = ruta.parent().map(Path::to_path_buf).unwrap_or_default();
         self.fundido = match (fundir, self.motor.take()) {
-            (true, Some(m)) => {
+            (true, Some(mut m)) => {
+                // El saliente se congela entero: sus zonas tapadas no se pintaron y
+                // podrían destaparse (y verse) durante el fundido.
+                m.fijar_visible(None);
+                if m.pendiente_visible() {
+                    m.repintar_visible();
+                }
                 let buf = match self.fundido.take() {
                     // Fundido interrumpido: se parte de lo que se veía, que
                     // se mezcla sobre el propio búfer congelado.
@@ -175,6 +184,8 @@ impl Rotador {
         self.negro = None;
         let mut m = Motor::new(esc, &dir, self.ancho, self.alto, 1.0, self.fps_max, semilla);
         m.forzar_completo();
+        // Con fundido en curso el entrante se pinta entero (ver `visible_efectiva`).
+        m.fijar_visible(self.visible_efectiva());
         for a in m.avisos() {
             self.avisos.push(format!("{}: {a}", ruta.display()));
         }
@@ -265,6 +276,10 @@ impl Rotador {
         f.a = a as f32;
         if a >= 1.0 {
             self.fundido = None; // libera el búfer congelado
+                                 // Acabado el fundido el motor vuelve a pintar solo la región visible.
+            if self.visible.is_some() {
+                motor.fijar_visible(self.visible.clone());
+            }
         }
         vec![total]
     }
@@ -280,10 +295,44 @@ impl Rotador {
         if let Some(m) = self.motor.as_mut() {
             if m.pendiente_completo() {
                 m.tick(t);
+            } else if m.pendiente_visible() && !self.completo {
+                // Zonas recién destapadas: se pintan con el estado congelado
+                // (sin avanzar las capas) y solo ellas se presentan.
+                self.completo = false;
+                return m.repintar_visible();
+            }
+        }
+        if let Some(m) = self.motor.as_mut() {
+            // Con repintado completo pendiente, se consume lo pendiente y se
+            // presenta el total.
+            if m.pendiente_visible() {
+                m.repintar_visible();
             }
         }
         self.completo = false;
         vec![self.rect_total()]
+    }
+
+    /// Fija la región visible (coords del búfer; `None` = todo). La heredan la
+    /// escena actual y las que se creen después. Durante un fundido se pinta
+    /// todo y al acabar vuelve a rasterizarse solo lo visible.
+    pub fn fijar_visible(&mut self, visible: Option<Vec<Rect>>) {
+        self.visible = visible;
+        let efectiva = self.visible_efectiva();
+        if let Some(m) = self.motor.as_mut() {
+            m.fijar_visible(efectiva);
+        }
+    }
+
+    /// Región que se aplica al motor: durante un fundido, ninguna (todo se
+    /// pinta), porque el entrante se mezcla en pantalla completa y una zona
+    /// destapada a mitad se vería sin pintar.
+    fn visible_efectiva(&self) -> Option<Vec<Rect>> {
+        if self.fundido.is_some() {
+            None
+        } else {
+            self.visible.clone()
+        }
     }
 
     /// Marco actual. Durante un fundido es el marco ENTRANTE; el visible es
@@ -396,6 +445,7 @@ impl Rotador {
         self.ancho = ancho.max(1);
         self.alto = alto.max(1);
         self.fundido = None;
+        self.visible = None;
         match self.motor.as_mut() {
             Some(m) => m.redimensionar(self.ancho, self.alto),
             None => self.negro = Some(negro(self.ancho, self.alto)),
@@ -627,5 +677,80 @@ mod tests {
         let esc = Escena::cargar(&d.path().join("b.toml")).unwrap();
         let ref_ = Motor::render_completo(&esc, d.path(), 64, 48, 1.0, 1, 61.5);
         assert_eq!(r.marco().data(), ref_.data());
+    }
+
+    #[test]
+    fn escena_nueva_hereda_la_region_visible() {
+        let d = dos();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 0), 64, 48, 0.0, 1);
+        let izq = Rect {
+            x: 0,
+            y: 0,
+            w: 32,
+            h: 48,
+        };
+        r.fijar_visible(Some(vec![izq]));
+        r.tick(0.0);
+        r.siguiente(0.0);
+        // Fundido completo y varios ticks más con la escena B.
+        let mut t = 0.0;
+        while t < FUNDIDO_S + 1.0 {
+            t += 0.1;
+            let rects = r.tick(t);
+            if !r.en_fundido() && t > FUNDIDO_S + 0.3 {
+                for q in &rects {
+                    assert!(q.x >= 0 && q.x as u32 + q.w <= 32, "fuera: {q:?}");
+                }
+            }
+        }
+        assert_eq!(r.escena_actual(), Some("B"));
+        // Tras el fundido el motor volvió a pintar solo la parte visible.
+        assert!(!r.en_fundido());
+        r.tick(t + 1.0);
+        for q in r.tick(t + 2.0) {
+            assert!(q.x >= 0 && q.x as u32 + q.w <= 32, "fuera: {q:?}");
+        }
+    }
+
+    fn derecha_pintada(p: &Pixmap) -> bool {
+        (0..48usize).any(|y| {
+            (32..64usize).any(|x| {
+                let i = (y * 64 + x) * 4;
+                p.data()[i..i + 4] != [0x40, 0x30, 0x20, 255]
+            })
+        })
+    }
+
+    #[test]
+    fn fundido_pinta_todo_aunque_haya_region_y_congela_saliente_completo() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.toml"), B.replace("\"B\"", "\"A\"")).unwrap();
+        fs::write(d.path().join("b.toml"), B).unwrap();
+        let mut r = Rotador::new(d.path(), &cfg(d.path(), 0), 64, 48, 0.0, 1);
+        let izq = Rect {
+            x: 0,
+            y: 0,
+            w: 32,
+            h: 48,
+        };
+        r.fijar_visible(Some(vec![izq]));
+        r.tick(0.0);
+        // Solo la mitad izquierda del saliente está pintada.
+        assert!(!derecha_pintada(r.marco()));
+        r.siguiente(0.1);
+        assert!(r.en_fundido());
+        // El saliente congelado salió completo (también la zona tapada).
+        let (buf, _) = r.fundido().unwrap();
+        assert!(derecha_pintada(buf));
+        // El entrante también se pinta entero mientras dura el fundido.
+        r.tick(0.2);
+        assert!(r.en_fundido() && derecha_pintada(r.marco()));
+        // Al terminar vuelve a la región visible.
+        r.tick(0.1 + FUNDIDO_S + 0.1);
+        assert!(!r.en_fundido());
+        r.tick(0.1 + FUNDIDO_S + 1.0);
+        for q in r.tick(0.1 + FUNDIDO_S + 2.0) {
+            assert!(q.x >= 0 && q.x as u32 + q.w <= 32, "fuera: {q:?}");
+        }
     }
 }

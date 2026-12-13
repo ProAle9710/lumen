@@ -132,8 +132,8 @@ impl Generador for Elemental {
             // Fila nueva a nivel 6, apagándose hasta 1 arriba.
             let nivel = (6 - edad * 5 / filas.max(2).saturating_sub(1)).clamp(1, 6) as u8;
             let src = &self.hist[fila * cols..(fila + 1) * cols];
-            for x in 0..cols {
-                if src[x] != 0 {
+            for (x, &celda) in src.iter().enumerate() {
+                if celda != 0 {
                     rej.set(x as i32, y as i32, self.car, nivel);
                 } else {
                     rej.set(x as i32, y as i32, b' ', 0);

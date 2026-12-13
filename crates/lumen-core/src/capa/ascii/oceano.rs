@@ -60,7 +60,12 @@ pub(crate) fn nuevo(
     };
     let (cols, filas) = (ctx.cols as f64, ctx.filas as f64);
     // (ángulo respecto a +Z en grados, longitud de onda, amplitud relativa)
-    let defs = [(0.0, 7.0, 1.0), (18.0, 4.6, 0.6), (-22.0, 3.2, 0.4), (8.0, 10.0, 0.7)];
+    let defs = [
+        (0.0, 7.0, 1.0),
+        (18.0, 4.6, 0.6),
+        (-22.0, 3.2, 0.4),
+        (8.0, 10.0, 0.7),
+    ];
     let olas = defs
         .iter()
         .enumerate()
@@ -121,7 +126,12 @@ impl Generador for Oceano {
                     let nz = (1.0 - (d / r).min(1.0).powi(2)).sqrt();
                     let f = (0.15 + 0.85 * nz) * (0.35 + 0.65 * cob);
                     let idx = ((f * LUNA.len() as f64) as usize).min(LUNA.len() - 1);
-                    rej.set(fx, fy, LUNA[idx], 1 + (idx * (NIVELES as usize - 1) / (LUNA.len() - 1)) as u8);
+                    rej.set(
+                        fx,
+                        fy,
+                        LUNA[idx],
+                        1 + (idx * (NIVELES as usize - 1) / (LUNA.len() - 1)) as u8,
+                    );
                 }
             }
         }
@@ -171,7 +181,8 @@ impl Generador for Oceano {
                 if self.luna {
                     let ancho = 1.5 + 0.05 * (fila - self.hy).max(0.0);
                     if ((fx as f64 + 0.5) - self.lx).abs() < ancho {
-                        let h = |k: i64| unitario(hash(self.semilla, fx as i64, fila as i64, paso + k));
+                        let h =
+                            |k: i64| unitario(hash(self.semilla, fx as i64, fila as i64, paso + k));
                         let g = h(0) + (h(1) - h(0)) * fr;
                         let b = ((g - 0.4) / 0.6).clamp(0.0, 1.0);
                         if b * 0.95 > f {
@@ -230,7 +241,12 @@ mod tests {
         for j in (0..600).step_by(37) {
             g.calcular(j, &mut a);
             g.calcular(j + 1, &mut b);
-            let cambian = a.celdas.iter().zip(&b.celdas).filter(|(x, y)| x != y).count();
+            let cambian = a
+                .celdas
+                .iter()
+                .zip(&b.celdas)
+                .filter(|(x, y)| x != y)
+                .count();
             assert!(cambian < a.celdas.len() / 4, "j={j}: cambian {cambian}");
         }
     }
@@ -238,8 +254,16 @@ mod tests {
     #[test]
     fn sin_panico_en_limites() {
         for (c, f) in [(1, 1), (400, 225), (7, 300)] {
-            let ctx = ComunCtx { cols: c, filas: f, semilla: 1, fps: 60 };
-            for src in ["", "horizonte = 0.9\nvelocidad = 10.0\naltura = 0.25\nluna = false"] {
+            let ctx = ComunCtx {
+                cols: c,
+                filas: f,
+                semilla: 1,
+                fps: 60,
+            };
+            for src in [
+                "",
+                "horizonte = 0.9\nvelocidad = 10.0\naltura = 0.25\nluna = false",
+            ] {
                 let p: toml::Table = src.parse().unwrap();
                 let mut g = nuevo(&p, &ctx, &mut Vec::new());
                 let mut r = Rejilla::nueva(c, f);

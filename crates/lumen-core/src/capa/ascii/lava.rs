@@ -4,7 +4,9 @@
 //! h = √(1-(1-u)²) del campo normalizado) con luz arriba a la izquierda y la
 //! luminancia continua se mapea a la rampa. Función pura del tick.
 
-use super::{entero_rango, hash, num_rango, texto_param, unitario, ComunCtx, Generador, Rejilla, NIVELES};
+use super::{
+    entero_rango, hash, num_rango, texto_param, unitario, ComunCtx, Generador, Rejilla, NIVELES,
+};
 use std::f64::consts::TAU;
 
 /// Claves TOML propias de este modo.
@@ -94,8 +96,7 @@ impl Generador for Lava {
             .map(|g| {
                 let a = t * g.m * 1.3;
                 let y = 0.5 + 0.31 * (0.8 * (a + g.ph[0]).sin() + 0.2 * (2.1 * a + g.ph[1]).sin());
-                let x = self.cx
-                    + self.ancho * (0.8 * g.carril + 0.25 * (a * 0.7 + g.ph[2]).sin());
+                let x = self.cx + self.ancho * (0.8 * g.carril + 0.25 * (a * 0.7 + g.ph[2]).sin());
                 (x, y * self.alto, 1.0 / (g.rf * g.rf))
             })
             .collect();
@@ -128,7 +129,9 @@ impl Generador for Lava {
                 let l = self.luz;
                 let dif = (nn[0] * l[0] + nn[1] * l[1] + nn[2] * l[2]).max(0.0);
                 let m = self.medio;
-                let esp = (nn[0] * m[0] + nn[1] * m[1] + nn[2] * m[2]).max(0.0).powi(30);
+                let esp = (nn[0] * m[0] + nn[1] * m[1] + nn[2] * m[2])
+                    .max(0.0)
+                    .powi(30);
                 let f = (0.9 * dif + 0.25 * esp).clamp(0.0, 1.0);
                 if f < 0.05 {
                     rej.set(fx, fy, b' ', 0);
@@ -181,7 +184,12 @@ mod tests {
         for j in (0..600).step_by(37) {
             g.calcular(j, &mut a);
             g.calcular(j + 1, &mut b);
-            let cambian = a.celdas.iter().zip(&b.celdas).filter(|(x, y)| x != y).count();
+            let cambian = a
+                .celdas
+                .iter()
+                .zip(&b.celdas)
+                .filter(|(x, y)| x != y)
+                .count();
             assert!(cambian < a.celdas.len() / 10, "j={j}: cambian {cambian}");
         }
     }
@@ -189,7 +197,12 @@ mod tests {
     #[test]
     fn sin_panico_en_limites() {
         for (c, f) in [(1, 1), (400, 225), (7, 300)] {
-            let ctx = ComunCtx { cols: c, filas: f, semilla: 1, fps: 60 };
+            let ctx = ComunCtx {
+                cols: c,
+                filas: f,
+                semilla: 1,
+                fps: 60,
+            };
             for src in ["", "gotas = 12\nvelocidad = 5.0\ntamano = 0.2"] {
                 let p: toml::Table = src.parse().unwrap();
                 let mut g = nuevo(&p, &ctx, &mut Vec::new());

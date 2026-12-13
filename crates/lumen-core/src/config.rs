@@ -14,6 +14,8 @@ pub struct Config {
     pub orden: Orden,
     pub pausar_con_foco: bool,
     pub pausar_maximizada: bool,
+    /// Solo pintar la parte visible del fondo (la extensión envía `visible todo` si es false).
+    pub solo_visible: bool,
     /// Pausar con ahorro de batería (lo usa la extensión GNOME y el motor en Windows).
     pub pausar_ahorro: bool,
     pub escala: f32,
@@ -32,6 +34,8 @@ impl Default for Config {
             orden: Orden::Alfabetico,
             pausar_con_foco: false,
             pausar_maximizada: true,
+            // Desactivada por defecto hasta probarla en vivo; después pasará a true.
+            solo_visible: false,
             pausar_ahorro: true,
             escala: 1.0,
             binario,
@@ -203,6 +207,7 @@ impl Config {
         for (clave, campo) in [
             ("pausar_con_foco", &mut cfg.pausar_con_foco),
             ("pausar_maximizada", &mut cfg.pausar_maximizada),
+            ("solo_visible", &mut cfg.solo_visible),
             ("pausar_ahorro", &mut cfg.pausar_ahorro),
         ] {
             if let Some(v) = tabla.get(clave) {
@@ -382,6 +387,7 @@ mod tests {
         assert_eq!(c.rotar_cada, 10);
         assert_eq!(c.orden, Orden::Alfabetico);
         assert!(!c.pausar_con_foco && c.pausar_maximizada && c.pausar_ahorro);
+        assert!(!c.solo_visible);
         assert_eq!(c.escala, 1.0);
     }
 
@@ -549,5 +555,20 @@ mod tests {
         assert!(!c.pausar_ahorro);
         assert_eq!(c.fps_max, 30);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn solo_visible_se_lee_y_guarda() {
+        let (c, a) = Config::desde_str("solo_visible = false\n");
+        assert!(a.is_empty() && !c.solo_visible);
+        let (c, a) = Config::desde_str("solo_visible = true\n");
+        assert!(a.is_empty() && c.solo_visible);
+        let (c, a) = Config::desde_str("solo_visible = 3\n");
+        assert!(!c.solo_visible);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            con_clave("fps_max = 5\n", "solo_visible", "false"),
+            "fps_max = 5\nsolo_visible = false\n"
+        );
     }
 }

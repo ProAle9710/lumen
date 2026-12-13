@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn a_tiene_pixeles_y_espacio_no() {
         let at = Atlas::nuevo(1);
-        assert!(at.mascara(b'A').unwrap().iter().any(|&b| b == 1));
+        assert!(at.mascara(b'A').unwrap().contains(&1));
         assert!(at.mascara(b' ').unwrap().iter().all(|&b| b == 0));
         assert!(at.mascara(b'\n').is_none());
         assert!(at.mascara(0x7F).is_none());

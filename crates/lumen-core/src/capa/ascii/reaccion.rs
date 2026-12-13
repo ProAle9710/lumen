@@ -175,8 +175,8 @@ impl Generador for Reaccion {
             }
             self.gen += 1;
             // Cada 60 ticks: limpiar NaN celda a celda y mantener la vida.
-            let mut gota = self.gen % self.max_gen == 0;
-            if self.gen % 60 == 0 {
+            let mut gota = self.gen.is_multiple_of(self.max_gen);
+            if self.gen.is_multiple_of(60) {
                 for i in 0..self.v.len() {
                     if !self.u[i].is_finite() || !self.v[i].is_finite() {
                         self.u[i] = 1.0;

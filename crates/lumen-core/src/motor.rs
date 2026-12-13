@@ -50,6 +50,10 @@ pub struct Motor {
     avisos: Vec<String>,
     scratch: Vec<u8>,
     completo: bool,
+    /// Región visible (coords del búfer, recortada y sin vacíos); `None` = toda.
+    visible: Option<Vec<Rect>>,
+    /// La región visible cambió: hay que repintarla entera en el próximo tick.
+    pend_visible: bool,
 }
 
 fn nuevo_pixmap(ancho: u32, alto: u32) -> Pixmap {
@@ -182,6 +186,8 @@ impl Motor {
             avisos,
             scratch: Vec::new(),
             completo: false,
+            visible: None,
+            pend_visible: false,
         }
     }
 
@@ -226,17 +232,60 @@ impl Motor {
                 c.ultimo = Some(t);
             }
         }
-        let rects = if self.completo {
-            self.completo = false;
-            vec![self.rect_total()]
-        } else {
-            let recortados = sucio
-                .iter()
+        self.rasterizar(sucio)
+    }
+
+    /// Fija la región visible (coords del búfer); `None` = todo visible. Se
+    /// repinta la región nueva en el próximo tick aunque ninguna capa la ensucie.
+    pub fn fijar_visible(&mut self, visible: Option<Vec<Rect>>) {
+        let nueva = visible.map(|v| {
+            v.iter()
                 .filter_map(|r| r.recortar(self.ancho, self.alto))
-                .collect();
-            fusionar(recortados, MAX_RECTS_TICK)
-        };
+                .collect::<Vec<_>>()
+        });
+        if nueva == self.visible {
+            return;
+        }
+        self.visible = nueva;
+        self.pend_visible = true;
+    }
+
+    /// ¿Hay un cambio de región visible por repintar?
+    pub fn pendiente_visible(&self) -> bool {
+        self.pend_visible
+    }
+
+    /// Rasteriza solo la región visible pendiente, SIN avanzar las capas (para
+    /// pausa). Devuelve las zonas pintadas.
+    pub fn repintar_visible(&mut self) -> Vec<Rect> {
+        self.rasterizar(Vec::new())
+    }
+
+    /// Sucio -> recorte a pantalla -> región visible -> fusión -> rasterizado.
+    fn rasterizar(&mut self, mut sucio: Vec<Rect>) -> Vec<Rect> {
         let total = self.rect_total();
+        if std::mem::take(&mut self.completo) {
+            sucio.clear();
+            sucio.push(total);
+        }
+        if std::mem::take(&mut self.pend_visible) {
+            match &self.visible {
+                Some(v) => sucio.extend_from_slice(v),
+                None => sucio.push(total),
+            }
+        }
+        let recortados: Vec<Rect> = sucio
+            .iter()
+            .filter_map(|r| r.recortar(self.ancho, self.alto))
+            .collect();
+        let acotados = match &self.visible {
+            None => recortados,
+            Some(v) => recortados
+                .iter()
+                .flat_map(|r| v.iter().filter_map(move |z| r.interseca(z)))
+                .collect(),
+        };
+        let rects = fusionar(acotados, MAX_RECTS_TICK);
         for r in &rects {
             if *r == total {
                 // Pantalla completa: directo al marco, sin crecer el buffer.
@@ -296,6 +345,8 @@ impl Motor {
         self.capas = capas;
         self.avisos = avisos;
         self.completo = true;
+        self.visible = None;
+        self.pend_visible = false;
     }
 
     /// Referencia independiente: motor nuevo, estado en `t`, repintado completo.
@@ -391,5 +442,172 @@ mod tests {
         m.tick(0.6);
         assert_eq!(pixel(m.marco(), 60, 60), [0, 0, 255, 255]);
         assert_eq!(pixel(m.marco(), 51, 51), [0, 0, 0, 255]);
+    }
+
+    /// Capa que cada tick avanza un contador y ensucia un cuadro en cada mitad
+    /// (color según el paso, función pura del estado).
+    struct Cuenta {
+        paso: std::rc::Rc<std::cell::Cell<u32>>,
+        ancho: i32,
+    }
+
+    impl Cuenta {
+        fn cuadros(&self) -> [Rect; 2] {
+            let r = |x| Rect {
+                x,
+                y: 4,
+                w: 20,
+                h: 20,
+            };
+            [r(self.ancho / 4 - 10), r(3 * self.ancho / 4 - 10)]
+        }
+    }
+
+    impl Capa for Cuenta {
+        fn proximo_cambio(&self, t: f64) -> Option<f64> {
+            Some(t + 0.1)
+        }
+        fn actualizar(&mut self, _t: f64, sucio: &mut Vec<Rect>) {
+            self.paso.set(self.paso.get() + 1);
+            sucio.extend(self.cuadros());
+        }
+        fn pintar(&self, lienzo: &mut Pixmap, recorte: &Rect) {
+            let c = (self.paso.get() * 40 % 256) as u8;
+            for r in self.cuadros() {
+                if r.interseca(recorte).is_none() {
+                    continue;
+                }
+                let sr = tiny_skia::Rect::from_xywh(r.x as f32, r.y as f32, 20.0, 20.0).unwrap();
+                let mut paint = tiny_skia::Paint::default();
+                paint.set_color_rgba8(c, 255 - c, 9, 255);
+                paint.anti_alias = false;
+                let t = Transform::from_translate(-recorte.x as f32, -recorte.y as f32);
+                lienzo.fill_rect(sr, &paint, t, None);
+            }
+        }
+        fn fps(&self) -> u32 {
+            10
+        }
+    }
+
+    fn motor_cuenta() -> (Motor, std::rc::Rc<std::cell::Cell<u32>>) {
+        let mut m = Motor::new(&esc_vacia(), Path::new("."), 100, 40, 1.0, 10, 1);
+        let paso = std::rc::Rc::new(std::cell::Cell::new(0));
+        m.capas.push(EstadoCapa {
+            capa: Box::new(Cuenta {
+                paso: paso.clone(),
+                ancho: 100,
+            }),
+            ultimo: None,
+            intervalo: 0.1,
+        });
+        (m, paso)
+    }
+
+    fn esc_vacia() -> Escena {
+        Escena::desde_str("fondo = \"#102030\"\n").unwrap()
+    }
+
+    fn izquierda() -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            w: 50,
+            h: 40,
+        }
+    }
+
+    #[test]
+    fn region_visible_solo_pinta_dentro_y_simula_igual() {
+        let (mut a, pa) = motor_cuenta();
+        let (mut b, pb) = motor_cuenta();
+        b.fijar_visible(Some(vec![izquierda()]));
+        for k in 0..10 {
+            let t = k as f64 * 0.1;
+            a.tick(t);
+            let rects = b.tick(t);
+            assert!(!rects.is_empty());
+            for r in &rects {
+                assert!(r.x >= 0 && r.x as u32 + r.w <= 50, "fuera: {r:?}");
+            }
+        }
+        assert_eq!(pa.get(), 10);
+        assert_eq!(pb.get(), 10);
+        // La mitad derecha de B nunca se pintó.
+        assert_eq!(pixel(b.marco(), 75, 10), [0x10, 0x20, 0x30, 255]);
+        assert_ne!(pixel(a.marco(), 75, 10), [0x10, 0x20, 0x30, 255]);
+    }
+
+    #[test]
+    fn destapar_equivale_a_no_haber_recortado() {
+        let (mut a, _) = motor_cuenta();
+        let (mut b, _) = motor_cuenta();
+        b.fijar_visible(Some(vec![izquierda()]));
+        for k in 0..7 {
+            let t = k as f64 * 0.1;
+            a.tick(t);
+            b.tick(t);
+        }
+        b.fijar_visible(None);
+        let rects = b.tick(0.6);
+        assert_eq!(rects, vec![b.rect_total()]);
+        assert!(a.tick(0.6).is_empty());
+        assert_eq!(a.marco().data(), b.marco().data());
+    }
+
+    #[test]
+    fn region_nueva_repinta_zonas_destapadas() {
+        let (mut b, _) = motor_cuenta();
+        b.fijar_visible(Some(vec![izquierda()]));
+        for k in 0..4 {
+            b.tick(k as f64 * 0.1);
+        }
+        let derecha = Rect {
+            x: 50,
+            y: 0,
+            w: 50,
+            h: 40,
+        };
+        b.fijar_visible(Some(vec![derecha]));
+        assert!(b.pendiente_visible());
+        // Sin avanzar capas (pausa): se pinta la zona nueva con el estado actual.
+        let rects = b.repintar_visible();
+        assert_eq!(rects, vec![derecha]);
+        assert!(!b.pendiente_visible());
+        assert_ne!(pixel(b.marco(), 75, 10), [0x10, 0x20, 0x30, 255]);
+        assert!(b.repintar_visible().is_empty());
+    }
+
+    #[test]
+    fn misma_region_no_repinta_de_nuevo() {
+        let (mut m, _) = motor_cuenta();
+        m.tick(0.0);
+        assert!(!m.pendiente_visible());
+        m.fijar_visible(None);
+        assert!(!m.pendiente_visible());
+        m.fijar_visible(Some(vec![izquierda()]));
+        assert!(m.pendiente_visible());
+        m.repintar_visible();
+        m.fijar_visible(Some(vec![izquierda()]));
+        assert!(!m.pendiente_visible());
+        // Fuera de pantalla se recorta: sigue siendo la misma región.
+        m.fijar_visible(Some(vec![Rect {
+            x: 0,
+            y: 0,
+            w: 50,
+            h: 9999,
+        }]));
+        assert!(!m.pendiente_visible());
+    }
+
+    #[test]
+    fn visible_nada_no_pinta_pero_simula() {
+        let (mut m, p) = motor_cuenta();
+        m.fijar_visible(Some(Vec::new()));
+        for k in 0..5 {
+            assert!(m.tick(k as f64 * 0.1).is_empty());
+        }
+        assert_eq!(p.get(), 5);
+        assert_eq!(pixel(m.marco(), 25, 10), [0x10, 0x20, 0x30, 255]);
     }
 }

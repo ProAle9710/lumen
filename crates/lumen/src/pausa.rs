@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY,
@@ -20,8 +22,9 @@ use windows_sys::Win32::UI::Shell::{
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, GWL_EXSTYLE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 /// Ajustes y estado compartidos entre el bucle y el hilo de pausa.
@@ -117,27 +120,19 @@ impl Estado {
             || self.por_ventana_activa()
     }
 
+    /// Pausa por ventanas: mira todas las ventanas visibles, no solo la que
+    /// tiene el foco (un vídeo o juego a pantalla completa sin foco también tapa
+    /// el fondo). `pausar_con_foco` sí depende, por definición, del primer plano.
     fn por_ventana_activa(&self) -> bool {
-        if pantalla_completa_o_juego() {
+        if juego_o_presentacion() {
             return true;
         }
-        // SAFETY: llamadas Win32 sin precondiciones; HWND solo se compara/consulta.
-        unsafe {
-            let fg = GetForegroundWindow();
-            if fg.is_null()
-                || fg as isize == self.ventana.load(Relaxed)
-                || es_escritorio(fg)
-                || es_nuestra(fg)
-                || IsWindowVisible(fg) == 0
-                || IsIconic(fg) != 0
-            {
-                return false;
-            }
-            if self.foco.load(Relaxed) {
-                return true;
-            }
-            self.maximizada.load(Relaxed) && IsZoomed(fg) != 0 && en_monitor_principal(fg)
+        let propia = self.ventana.load(Relaxed);
+        if alguna_tapa(propia, self.maximizada.load(Relaxed)) {
+            return true;
         }
+        // SAFETY: sin precondiciones.
+        self.foco.load(Relaxed) && es_aplicacion(unsafe { GetForegroundWindow() }, propia)
     }
 }
 
@@ -220,34 +215,92 @@ fn en_monitor_principal(h: HWND) -> bool {
     }
 }
 
-/// Juego/pantalla completa exclusiva/presentación, o ventana en primer plano que
-/// cubre por completo el monitor principal.
-fn pantalla_completa_o_juego() -> bool {
+/// Juego D3D a pantalla completa exclusiva, presentación o modo «ocupado».
+fn juego_o_presentacion() -> bool {
     let mut q: QUERY_USER_NOTIFICATION_STATE = 0;
-    // SAFETY: salida local; llamadas Win32 sin más precondiciones.
+    // SAFETY: salida local.
+    let ok = unsafe { SHQueryUserNotificationState(&mut q) } >= 0;
+    ok && matches!(
+        q,
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+    )
+}
+
+/// Ventana de aplicación que se ve: visible, sin minimizar, en el escritorio
+/// virtual actual (no «cloaked»), que no es el escritorio/barra ni nuestra, y
+/// que no es una capa transparente o de herramientas (overlays de GPU, etc.).
+fn es_aplicacion(h: HWND, propia: isize) -> bool {
+    if h.is_null() || h as isize == propia {
+        return false;
+    }
+    // SAFETY: llamadas Win32 sobre un HWND que solo se consulta; salidas locales.
     unsafe {
-        if SHQueryUserNotificationState(&mut q) >= 0
-            && matches!(
-                q,
-                QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
-            )
+        if IsWindowVisible(h) == 0 || IsIconic(h) != 0 {
+            return false;
+        }
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        if ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ) >= 0
+            && cloaked != 0
         {
-            return true;
-        }
-        let fg = GetForegroundWindow();
-        if fg.is_null() || es_escritorio(fg) || es_nuestra(fg) || IsIconic(fg) != 0 {
             return false;
-        }
-        if IsWindowVisible(fg) == 0 || !en_monitor_principal(fg) {
-            return false;
-        }
-        let mut r: RECT = std::mem::zeroed();
-        let prin = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        match (GetWindowRect(fg, &mut r) != 0, info_monitor(prin)) {
-            (true, Some(m)) => {
-                r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
-            }
-            _ => false,
         }
     }
+    !es_escritorio(h) && !es_nuestra(h)
+}
+
+struct Busqueda {
+    propia: isize,
+    maximizada: bool,
+    monitor: RECT,
+    tapa: bool,
+}
+
+unsafe extern "system" fn revisar(h: HWND, l: LPARAM) -> BOOL {
+    // SAFETY: `l` es el `&mut Busqueda` que pasa `alguna_tapa` y vive toda la enumeración.
+    let b = unsafe { &mut *(l as *mut Busqueda) };
+    if !es_aplicacion(h, b.propia) {
+        return 1;
+    }
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: salida local.
+    let cubre = unsafe { GetWindowRect(h, &mut r) } != 0
+        && r.left <= b.monitor.left
+        && r.top <= b.monitor.top
+        && r.right >= b.monitor.right
+        && r.bottom >= b.monitor.bottom;
+    // SAFETY: sin precondiciones.
+    let maxim = b.maximizada && unsafe { IsZoomed(h) } != 0 && en_monitor_principal(h);
+    if cubre || maxim {
+        b.tapa = true;
+        return 0; // basta con una: parar la enumeración
+    }
+    1
+}
+
+/// ¿Alguna ventana (tenga o no el foco) cubre por completo el monitor principal
+/// o, con `maximizada`, está maximizada en él?
+fn alguna_tapa(propia: isize, maximizada: bool) -> bool {
+    // SAFETY: sin precondiciones.
+    let prin = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    let Some(monitor) = info_monitor(prin) else {
+        return false;
+    };
+    let mut b = Busqueda {
+        propia,
+        maximizada,
+        monitor,
+        tapa: false,
+    };
+    // SAFETY: `b` vive hasta que EnumWindows (síncrono) termina.
+    unsafe { EnumWindows(Some(revisar), &mut b as *mut Busqueda as LPARAM) };
+    b.tapa
 }

@@ -15,24 +15,24 @@ use crate::escena::CapaDef;
 use crate::geom::Rect;
 use crate::texto::Atlas;
 
+mod acuario;
 mod campo;
 mod cerebro;
 mod ciclico;
 mod elemental;
+mod fuego;
 mod hormiga;
 mod interferencia;
 mod laberinto;
+mod lava;
 mod lluvia;
+mod oceano;
+mod planeta;
 mod plasma;
 mod reaccion;
+mod solidos;
 mod toro;
 mod vida;
-mod solidos;
-mod planeta;
-mod lava;
-mod oceano;
-mod fuego;
-mod acuario;
 
 /// Niveles de brillo (1..=NIVELES; 0 = celda vacía).
 pub(crate) const NIVELES: u8 = 8;

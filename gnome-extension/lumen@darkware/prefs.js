@@ -392,14 +392,16 @@ export default class LumenPreferences extends ExtensionPreferences {
         orden.connect('notify::selected', () => guardar({orden: ORDENES[orden.selected] ?? ORDENES[0]}));
         grupo.add(orden);
 
-        const interruptor = (titulo, clave, defecto) => {
-            const fila = new Adw.SwitchRow({title: titulo, active: bool(cfg[clave], defecto)});
+        const interruptor = (titulo, clave, defecto, subtitulo = '') => {
+            const fila = new Adw.SwitchRow({title: titulo, subtitle: subtitulo, active: bool(cfg[clave], defecto)});
             fila.connect('notify::active', () => guardar({[clave]: fila.active}));
             grupo.add(fila);
         };
         interruptor('Pausar con ventana con foco', 'pausar_con_foco', false);
         interruptor('Pausar con ventana maximizada o en pantalla completa', 'pausar_maximizada', true);
         interruptor('Pausar en modo ahorro de energía', 'pausar_ahorro', true);
+        interruptor('Pintar solo lo que se ve del fondo', 'solo_visible', false,
+            'Ahorra CPU: no dibuja lo que tapan las ventanas. Experimental: no usar con ventanas translúcidas');
 
         spin('Escala de render', '1.0 = resolución nativa', 0.25, 1.0, 0.05, num(cfg.escala, 1.0), 2,
             v => guardar({escala: flotante(Math.round(v * 100) / 100)}));

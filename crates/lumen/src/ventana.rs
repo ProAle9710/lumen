@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use crate::control;
-use crate::control::Orden;
+#[cfg(unix)]
+use crate::control::Entrega;
+use crate::control::{Orden, RectMonitor};
 use crate::vigilante::{Cambio, Vigilante};
 use lumen_core::{mezclar_canal, Config, Rect, Rotador};
 use std::num::NonZeroU32;
@@ -39,6 +41,10 @@ struct App {
     ventana: Option<Arc<Window>>,
     superficie: Option<Superficie>,
     rotador: Option<Rotador>,
+    /// Última región visible recibida (px del monitor); se reconvierte al cambiar el búfer.
+    zonas: Option<Vec<RectMonitor>>,
+    /// Ya hay rotador y tamaño de monitor: `visible` se puede aplicar (lo lee el hilo del socket).
+    listo: Arc<std::sync::atomic::AtomicBool>,
     pausado: bool,
     /// Hay que ejecutar un tick ya (primer cuadro, resize, redibujo, `sigue`).
     pendiente: bool,
@@ -102,6 +108,32 @@ fn rect_softbuffer(r: &Rect) -> Option<softbuffer::Rect> {
         width: NonZeroU32::new(r.w)?,
         height: NonZeroU32::new(r.h)?,
     })
+}
+
+/// Rects en px del monitor -> px del búfer (`buf`), redondeando hacia fuera;
+/// recortados al búfer y sin vacíos.
+fn rects_a_buffer(rects: &[RectMonitor], mon: (u32, u32), buf: (u32, u32)) -> Vec<Rect> {
+    let (mw, mh) = mon;
+    let (mw, mh) = (mw.max(1) as u64, mh.max(1) as u64);
+    let (bw, bh) = (buf.0 as u64, buf.1 as u64);
+    let eje = |ini: u32, lon: u32, m: u64, b: u64| {
+        let a = (ini as u64 * b / m).min(b);
+        let z = ((ini as u64 + lon as u64) * b).div_ceil(m).min(b);
+        (a, z)
+    };
+    rects
+        .iter()
+        .filter_map(|r| {
+            let (x0, x1) = eje(r.x, r.w, mw, bw);
+            let (y0, y1) = eje(r.y, r.h, mh, bh);
+            (x1 > x0 && y1 > y0).then(|| Rect {
+                x: x0 as i32,
+                y: y0 as i32,
+                w: (x1 - x0) as u32,
+                h: (y1 - y0) as u32,
+            })
+        })
+        .collect()
 }
 
 /// Vectores reutilizados entre cuadros.
@@ -226,6 +258,10 @@ impl App {
         let tot = rot.rect_total();
         if (tot.w, tot.h) != (tam.width, tam.height) {
             rot.redimensionar(tam.width, tam.height);
+            // El rotador descarta la región: se reconvierte a la nueva escala de búfer.
+            if let (Some(z), Some(mon)) = (self.zonas.as_deref(), self.monitor) {
+                rot.fijar_visible(Some(rects_a_buffer(z, mon, (tam.width, tam.height))));
+            }
             let _ = sup.resize(nw, nh);
             self.reuso.previo.clear();
         }
@@ -294,6 +330,7 @@ impl App {
             }
         }
         if escala {
+            // La región se conserva: `redimensionar` la reconvierte al nuevo búfer.
             self.aplicar_tamano();
         }
         if let Some(r) = self.rotador.as_mut() {
@@ -472,6 +509,8 @@ impl App {
                 t,
                 semilla_aleatoria(),
             ));
+            self.listo
+                .store(self.monitor.is_some(), std::sync::atomic::Ordering::SeqCst);
             self.volcar_avisos();
         }
         self.pendiente = true;
@@ -578,7 +617,28 @@ impl ApplicationHandler<Evento> for App {
             Evento::Orden(Orden::Tamano(w, h)) => {
                 if self.monitor != Some((w, h)) {
                     self.monitor = Some((w, h));
+                    // La región era del monitor anterior: la extensión reenvía la nueva.
+                    self.zonas = None;
                     self.aplicar_tamano();
+                    if let Some(r) = self.rotador.as_mut() {
+                        r.fijar_visible(None);
+                    }
+                    self.listo
+                        .store(self.rotador.is_some(), std::sync::atomic::Ordering::SeqCst);
+                    self.pendiente = true;
+                }
+            }
+            Evento::Orden(Orden::Visible(zonas)) => {
+                // Si aún no hay rotador o monitor, el hilo del socket ya respondió `error`.
+                if let (Some(r), Some(mon)) = (self.rotador.as_mut(), self.monitor) {
+                    let tot = r.rect_total();
+                    r.fijar_visible(
+                        zonas
+                            .as_deref()
+                            .map(|z| rects_a_buffer(z, mon, (tot.w, tot.h))),
+                    );
+                    self.zonas = zonas;
+                    self.pendiente = true;
                 }
             }
             Evento::Cambio(Cambio::Carpeta(rutas)) => {
@@ -703,13 +763,29 @@ pub fn ejecutar(monitor: Option<(u32, u32)>) -> Result<(), String> {
     el.set_control_flow(ControlFlow::Wait);
 
     let proxy = el.create_proxy();
+    let listo = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(unix)]
+    let listo_socket = listo.clone();
     let proxy_vig = el.create_proxy();
     // En Windows no hay socket de control: la pausa es automática y la bandeja manda.
     #[cfg(unix)]
     let _socket = match control::ruta_socket() {
         Some(ruta) => {
             let p = proxy.clone();
-            match control::escuchar(&ruta, move |o| p.send_event(Evento::Orden(o)).is_ok()) {
+            let listo = listo_socket.clone();
+            match control::escuchar(&ruta, move |o| {
+                // `visible` con región solo se puede aplicar con rotador y monitor.
+                if matches!(o, Orden::Visible(Some(_)))
+                    && !listo.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Entrega::Rechazada;
+                }
+                if p.send_event(Evento::Orden(o)).is_ok() {
+                    Entrega::Ok
+                } else {
+                    Entrega::Cerrado
+                }
+            }) {
                 Ok(g) => Some(g),
                 Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(e.to_string()),
                 Err(e) => {
@@ -787,6 +863,8 @@ pub fn ejecutar(monitor: Option<(u32, u32)>) -> Result<(), String> {
         ventana: None,
         superficie: None,
         rotador: None,
+        zonas: None,
+        listo,
         pausado: false,
         pendiente: false,
         solo_repintar: false,
@@ -819,6 +897,26 @@ pub fn ejecutar(monitor: Option<(u32, u32)>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rects_monitor_a_buffer() {
+        let m = |x, y, w, h| RectMonitor { x, y, w, h };
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        // Búfer a media resolución: se redondea hacia fuera.
+        let v = rects_a_buffer(&[m(1, 1, 3, 3), m(0, 0, 100, 100)], (200, 100), (100, 50));
+        assert_eq!(v, vec![r(0, 0, 2, 2), r(0, 0, 50, 50)]);
+        // Se recorta al búfer y se descartan los vacíos.
+        let v = rects_a_buffer(
+            &[m(150, 0, 500, 10), m(500, 0, 5, 5)],
+            (200, 100),
+            (100, 50),
+        );
+        assert_eq!(v, vec![r(75, 0, 25, 5)]);
+        assert_eq!(
+            rects_a_buffer(&[m(2, 3, 4, 5)], (10, 10), (10, 10)),
+            vec![r(2, 3, 4, 5)]
+        );
+    }
 
     #[test]
     fn despertar_tolera_tiempos_absurdos() {
