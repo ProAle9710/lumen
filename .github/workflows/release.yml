@@ -46,6 +46,7 @@ jobs:
             # Build manual: la versión del proyecto (nunca más baja que la instalada).
             V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           fi
+          [[ "$V" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}$ ]] || { echo "versión inválida: $V"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
       - name: Construir MSI
@@ -87,6 +88,7 @@ jobs:
             # Build manual: la versión del proyecto (nunca más baja que la instalada).
             V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           fi
+          [[ "$V" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}$ ]] || { echo "versión inválida: $V"; exit 1; }
           packaging/fedora/build-rpm.sh "$V"
         shell: bash
 
