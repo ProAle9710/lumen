@@ -37,7 +37,7 @@ install -Dm0755 target/release/lumen %{buildroot}%{_bindir}/lumen
 
 ext=%{buildroot}%{_datadir}/gnome-shell/extensions/lumen@darkware
 install -d "$ext"
-for f in extension.js prefs.js toml.js escena-toml.js region.js metadata.json; do
+for f in extension.js prefs.js toml.js escena-toml.js region.js monitores.js metadata.json; do
     install -m0644 gnome-extension/lumen@darkware/$f "$ext/$f"
 done
 
