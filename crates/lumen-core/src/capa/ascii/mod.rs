@@ -20,6 +20,7 @@ mod aurora;
 mod campo;
 mod cerebro;
 mod ciclico;
+mod ciudad;
 mod elemental;
 mod faro;
 mod fuego;
@@ -143,6 +144,7 @@ fn claves(modo: &str) -> Option<&'static [&'static str]> {
         "saturno" => saturno::CLAVES,
         "medusas" => medusas::CLAVES,
         "faro" => faro::CLAVES,
+        "ciudad" => ciudad::CLAVES,
         "aurora" => aurora::CLAVES,
         "newton" => newton::CLAVES,
         "solidos" => solidos::CLAVES,
@@ -174,6 +176,7 @@ fn constructor(modo: &str) -> Option<Constructor> {
         "saturno" => saturno::nuevo,
         "medusas" => medusas::nuevo,
         "faro" => faro::nuevo,
+        "ciudad" => ciudad::nuevo,
         "aurora" => aurora::nuevo,
         "newton" => newton::nuevo,
         "solidos" => solidos::nuevo,
