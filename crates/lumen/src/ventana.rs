@@ -30,27 +30,55 @@ enum Evento {
 
 type Superficie = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
-struct App {
-    cfg: Config,
-    ruta_cfg: PathBuf,
-    /// Tamaño del monitor principal en px (de `--monitor`/`$LUMEN_MONITOR`,
-    /// del comando `tamano` o, si no, del primer monitor detectado).
-    monitor: Option<(u32, u32)>,
-    vigilante: Option<Vigilante>,
-    inicio: Instant,
-    ventana: Option<Arc<Window>>,
-    superficie: Option<Superficie>,
-    rotador: Option<Rotador>,
+/// Máximo de lienzos (monitores) simultáneos.
+pub const MAX_LIENZOS: usize = 8;
+
+/// Título de la ventana del monitor `i`. Contrato con la extensión de GNOME:
+/// el monitor 0 se llama `lumen-renderer` (compatibilidad) y el resto
+/// `lumen-renderer-<i>`; la extensión clona cada ventana en su monitor por el
+/// sufijo. El `app_id`/clase es el mismo para todas.
+pub fn titulo_ventana(i: usize) -> String {
+    if i == 0 {
+        "lumen-renderer".into()
+    } else {
+        format!("lumen-renderer-{i}")
+    }
+}
+
+/// Un monitor: su ventana, superficie y `Rotador` propios. Todos los lienzos
+/// comparten reloj y semilla, así que muestran la misma escena y fundidos.
+struct Lienzo {
+    ventana: Arc<Window>,
+    superficie: Superficie,
+    rotador: Rotador,
+    /// Tamaño del monitor en px (de `--monitor`, `tamano`, `monitores` o detectado).
+    monitor: (u32, u32),
     /// Última región visible recibida (px del monitor); se reconvierte al cambiar el búfer.
     zonas: Option<Vec<RectMonitor>>,
-    /// Ya hay rotador y tamaño de monitor: `visible` se puede aplicar (lo lee el hilo del socket).
-    listo: Arc<std::sync::atomic::AtomicBool>,
+    /// Pausa propia (`pausa <i>`), además de la global.
     pausado: bool,
     /// Hay que ejecutar un tick ya (primer cuadro, resize, redibujo, `sigue`).
     pendiente: bool,
     /// El próximo cuadro repinta el marco actual sin avanzar la simulación.
     solo_repintar: bool,
     reuso: Reuso,
+}
+
+struct App {
+    cfg: Config,
+    ruta_cfg: PathBuf,
+    /// Tamaños de monitor fijados por `--monitor`/`$LUMEN_MONITOR`/`tamano`/`monitores`
+    /// antes de crear las ventanas; `None` = detectar con winit.
+    tamanos_previos: Option<Vec<(u32, u32)>>,
+    vigilante: Option<Vigilante>,
+    inicio: Instant,
+    /// Semilla base común: todos los rotadores eligen las mismas escenas.
+    semilla: u64,
+    lienzos: Vec<Lienzo>,
+    /// Número de lienzos listos (lo lee el hilo del socket para rechazar índices).
+    listos: Arc<std::sync::atomic::AtomicUsize>,
+    /// Pausa global (`pausa`/`sigue` sin índice, ahorro de energía en Windows).
+    pausado: bool,
     /// Error fatal de arranque; `ejecutar` lo devuelve tras salir del bucle.
     error: Option<String>,
     #[cfg(windows)]
@@ -247,28 +275,31 @@ fn crear_superficie(v: &Arc<Window>) -> Result<Superficie, String> {
     Ok(sup)
 }
 
-impl App {
+impl Lienzo {
     fn redimensionar(&mut self, tam: PhysicalSize<u32>) {
         let (Some(nw), Some(nh)) = (NonZeroU32::new(tam.width), NonZeroU32::new(tam.height)) else {
             return;
         };
-        let (Some(rot), Some(sup)) = (self.rotador.as_mut(), self.superficie.as_mut()) else {
-            return;
-        };
-        let tot = rot.rect_total();
+        let tot = self.rotador.rect_total();
         if (tot.w, tot.h) != (tam.width, tam.height) {
-            rot.redimensionar(tam.width, tam.height);
+            self.rotador.redimensionar(tam.width, tam.height);
             // El rotador descarta la región: se reconvierte a la nueva escala de búfer.
-            if let (Some(z), Some(mon)) = (self.zonas.as_deref(), self.monitor) {
-                rot.fijar_visible(Some(rects_a_buffer(z, mon, (tam.width, tam.height))));
+            if let Some(z) = self.zonas.as_deref() {
+                self.rotador.fijar_visible(Some(rects_a_buffer(
+                    z,
+                    self.monitor,
+                    (tam.width, tam.height),
+                )));
             }
-            let _ = sup.resize(nw, nh);
+            let _ = self.superficie.resize(nw, nh);
             self.reuso.previo.clear();
         }
-        rot.forzar_completo();
+        self.rotador.forzar_completo();
         self.pendiente = true;
     }
+}
 
+impl App {
     /// Tamaño de la ventana: monitor × `escala`.
     fn tamano_ventana(&self, mw: u32, mh: u32) -> PhysicalSize<u32> {
         // TODO(windows): softbuffer/GDI no estira el buffer; sin escala por ahora.
@@ -282,30 +313,80 @@ impl App {
         )
     }
 
-    /// Pide a la ventana el tamaño de `self.monitor` × `escala`.
-    fn aplicar_tamano(&mut self) {
-        let (Some((mw, mh)), Some(v)) = (self.monitor, self.ventana.clone()) else {
+    /// Pide a la ventana del lienzo `i` el tamaño de su monitor × `escala`.
+    fn aplicar_tamano(&mut self, i: usize) {
+        let Some((mw, mh)) = self.lienzos.get(i).map(|l| l.monitor) else {
             return;
         };
         let tam = self.tamano_ventana(mw, mh);
         // Hija del WorkerW: se recoloca; el `Resized` resultante redimensiona el motor.
+        // TODO(windows-multimonitor): solo el lienzo 0 está enganchado al WorkerW.
         #[cfg(windows)]
-        if self.win.enganchada {
-            crate::plataforma::reposicionar(&v, tam.width, tam.height);
+        if i == 0 && self.win.enganchada {
+            crate::plataforma::reposicionar(&self.lienzos[0].ventana, tam.width, tam.height);
         }
         // Si el sistema no lo aplica al instante, llegará un `Resized`.
         #[cfg(not(windows))]
-        if let Some(real) = v.request_inner_size(tam) {
-            self.redimensionar(real);
+        if let Some(real) = self.lienzos[i].ventana.request_inner_size(tam) {
+            self.lienzos[i].redimensionar(real);
         }
     }
 
+    /// Los avisos se imprimen una vez (los de lienzo 0); los demás son repetidos.
     fn volcar_avisos(&mut self) {
-        if let Some(r) = self.rotador.as_mut() {
-            for a in r.avisos() {
-                eprintln!("lumen: {a}");
+        for (i, l) in self.lienzos.iter_mut().enumerate() {
+            for a in l.rotador.avisos() {
+                if i == 0 {
+                    eprintln!("lumen: {a}");
+                }
             }
         }
+    }
+
+    fn marcar_pendiente(&mut self) {
+        for l in &mut self.lienzos {
+            l.pendiente = true;
+        }
+    }
+
+    fn publicar_listos(&self) {
+        self.listos
+            .store(self.lienzos.len(), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Tamaños de monitor al arrancar: los fijados por CLI/`tamano`, o los que
+    /// enumera winit (el principal primero), o 1920x1080 si no hay nada.
+    fn tamanos_iniciales(&mut self, el: &ActiveEventLoop) -> Vec<(u32, u32)> {
+        if let Some(v) = self.tamanos_previos.take() {
+            return v;
+        }
+        // En Wayland `primary_monitor()` devuelve None: la extensión pasa los
+        // tamaños con `--monitor`/`tamano`.
+        let principal = el.primary_monitor();
+        let mut mons: Vec<_> = el.available_monitors().collect();
+        if let Some(p) = principal.as_ref() {
+            if let Some(pos) = mons.iter().position(|m| m == p) {
+                mons.swap(0, pos);
+            } else {
+                mons.insert(0, p.clone());
+            }
+        }
+        let mut v: Vec<(u32, u32)> = mons
+            .iter()
+            .map(|m| (m.size().width.max(1), m.size().height.max(1)))
+            .collect();
+        if v.len() > MAX_LIENZOS {
+            eprintln!(
+                "lumen: {} monitores; se usan solo los primeros {MAX_LIENZOS}",
+                v.len()
+            );
+            v.truncate(MAX_LIENZOS);
+        }
+        if v.is_empty() {
+            eprintln!("lumen: no se detectó ningún monitor; se usa 1920x1080");
+            v.push((1920, 1080));
+        }
+        v
     }
 
     fn recargar_config(&mut self) {
@@ -331,13 +412,16 @@ impl App {
         }
         if escala {
             // La región se conserva: `redimensionar` la reconvierte al nuevo búfer.
-            self.aplicar_tamano();
+            for i in 0..self.lienzos.len() {
+                self.aplicar_tamano(i);
+            }
         }
-        if let Some(r) = self.rotador.as_mut() {
-            r.aplicar_config(&self.cfg, t);
+        // Mismo `t` para todos: siguen sincronizados.
+        for l in &mut self.lienzos {
+            l.rotador.aplicar_config(&self.cfg, t);
         }
         self.volcar_avisos();
-        self.pendiente = true;
+        self.marcar_pendiente();
         #[cfg(windows)]
         {
             self.win.auto.aplicar(&self.cfg);
@@ -418,43 +502,26 @@ impl App {
 }
 
 impl App {
-    /// Crea la ventana y su superficie. Conserva el `Rotador` si ya existe
-    /// (recreación tras reiniciar Explorer).
-    fn crear_ventana(&mut self, el: &ActiveEventLoop) {
-        // En Wayland `primary_monitor()` devuelve None: la extensión pasa el
-        // tamaño con `--monitor`/`tamano`; si no, el primer monitor.
-        let (mw, mh) = match self.monitor {
-            Some(m) => m,
-            None => {
-                let monitor = el
-                    .primary_monitor()
-                    .or_else(|| el.available_monitors().next());
-                match monitor {
-                    Some(m) => (m.size().width, m.size().height),
-                    None => {
-                        eprintln!("lumen: no se detectó ningún monitor; se usa 1920x1080");
-                        (1920, 1080)
-                    }
-                }
-            }
-        };
-        self.monitor = Some((mw, mh));
+    /// Crea la ventana y la superficie del monitor `i` (tamaño de monitor `mw`x`mh`).
+    fn crear_ventana(
+        &mut self,
+        el: &ActiveEventLoop,
+        i: usize,
+        mw: u32,
+        mh: u32,
+    ) -> Result<(Arc<Window>, Superficie), String> {
         let tam = self.tamano_ventana(mw, mh);
         let attrs = Window::default_attributes()
-            .with_title("lumen-renderer")
+            .with_title(titulo_ventana(i))
             .with_decorations(false)
             .with_inner_size(tam);
         // Oculta hasta quedar enganchada tras los iconos (nunca como top-level visible).
         #[cfg(windows)]
         let attrs = attrs.with_visible(false);
-        let ventana = match el.create_window(attrs) {
-            Ok(v) => Arc::new(v),
-            Err(e) => {
-                self.error = Some(format!("no se pudo crear la ventana: {e}"));
-                el.exit();
-                return;
-            }
-        };
+        let ventana = Arc::new(
+            el.create_window(attrs)
+                .map_err(|e| format!("no se pudo crear la ventana: {e}"))?,
+        );
         // Región de entrada vacía: aunque la ventana llegara a verse, los clics la
         // atraviesan. En Windows no: winit añadiría WS_EX_LAYERED y una hija layered
         // no se pinta con GDI (el estilo se fija en `enganchar`).
@@ -462,9 +529,15 @@ impl App {
         if let Err(e) = ventana.set_cursor_hittest(false) {
             eprintln!("lumen: no se pudo desactivar la entrada de la ventana: {e}");
         }
+        // TODO(windows-multimonitor): la tarea de plataforma.rs debe enganchar aquí
+        // CADA ventana `i` al WorkerW en el origen (x, y) y tamaño de su monitor
+        // (hoy `enganchar(v, mw, mh)` solo cubre el principal en (0,0) y solo se
+        // engancha el lienzo 0; las ventanas i > 0 quedan ocultas). Esta función
+        // recibe (i, ventana, tamaño del monitor); falta añadir el origen del monitor
+        // (`MonitorHandle::position()`), que se enumera en `tamanos_iniciales`.
         #[cfg(windows)]
-        {
-            if self.cfg.escala != 1.0 && self.rotador.is_none() {
+        if i == 0 {
+            if self.cfg.escala != 1.0 && self.lienzos.is_empty() {
                 eprintln!("lumen: `escala` no está soportada en Windows; se usa 1.0");
             }
             // Detrás de los iconos del escritorio; el tamaño real llega con `Resized`.
@@ -482,51 +555,139 @@ impl App {
                 self.win.auto.fijar_ventana(h as isize);
             }
         }
-        let sup = match crear_superficie(&ventana) {
-            Ok(s) => s,
-            Err(e) => {
-                self.error = Some(e);
-                el.exit();
-                return;
-            }
-        };
-        let real = ventana.inner_size();
-        let (w, h) = (real.width.max(1), real.height.max(1));
-        self.reuso.previo.clear();
-        self.superficie = Some(sup);
-        self.ventana = Some(ventana);
-        if self.rotador.is_some() {
-            // Misma simulación; solo se repinta el cuadro actual.
-            self.redimensionar(real);
-            self.solo_repintar = true;
-        } else {
-            let t = self.tiempo();
-            self.rotador = Some(Rotador::new(
-                &self.cfg.carpeta,
-                &self.cfg,
-                w,
-                h,
-                t,
-                semilla_aleatoria(),
-            ));
-            self.listo
-                .store(self.monitor.is_some(), std::sync::atomic::Ordering::SeqCst);
-            self.volcar_avisos();
-        }
-        self.pendiente = true;
+        let sup = crear_superficie(&ventana)?;
+        Ok((ventana, sup))
     }
 
-    /// Explorer se reinició (o la ventana murió): se suelta todo menos el `Rotador`
-    /// y se recrea y reengancha la ventana.
+    /// Crea un lienzo nuevo (ventana + rotador). Si ya hay otro, copia su escena
+    /// y reloj de rotación para que empiecen sincronizados.
+    fn crear_lienzo(
+        &mut self,
+        el: &ActiveEventLoop,
+        i: usize,
+        monitor: (u32, u32),
+    ) -> Result<Lienzo, String> {
+        let (ventana, superficie) = self.crear_ventana(el, i, monitor.0, monitor.1)?;
+        let real = ventana.inner_size();
+        let t = self.tiempo();
+        let mut rotador = Rotador::new(
+            &self.cfg.carpeta,
+            &self.cfg,
+            real.width.max(1),
+            real.height.max(1),
+            t,
+            self.semilla,
+        );
+        if let Some(par) = self.lienzos.first() {
+            rotador.sincronizar_con(&par.rotador, false, t);
+        }
+        Ok(Lienzo {
+            ventana,
+            superficie,
+            rotador,
+            monitor,
+            zonas: None,
+            pausado: false,
+            pendiente: true,
+            solo_repintar: false,
+            reuso: Reuso::default(),
+        })
+    }
+
+    /// Crea los lienzos que faltan hasta `tamanos.len()`.
+    fn anadir_lienzos(&mut self, el: &ActiveEventLoop, tamanos: &[(u32, u32)]) {
+        for (i, &m) in tamanos.iter().enumerate().skip(self.lienzos.len()) {
+            match self.crear_lienzo(el, i, m) {
+                Ok(l) => self.lienzos.push(l),
+                Err(e) => {
+                    if i == 0 {
+                        self.error = Some(e);
+                        el.exit();
+                    } else {
+                        eprintln!("lumen: monitor {i}: {e}");
+                    }
+                    break;
+                }
+            }
+        }
+        self.volcar_avisos();
+        self.publicar_listos();
+    }
+
+    /// Aplica un tamaño de monitor al lienzo `i` sin tocar los demás.
+    fn fijar_tamano(&mut self, i: usize, w: u32, h: u32) {
+        let Some(l) = self.lienzos.get_mut(i) else {
+            return;
+        };
+        if l.monitor == (w, h) {
+            return;
+        }
+        l.monitor = (w, h);
+        // La región era del monitor anterior: la extensión reenvía la nueva.
+        l.zonas = None;
+        l.rotador.fijar_visible(None);
+        l.pendiente = true;
+        self.aplicar_tamano(i);
+    }
+
+    /// Reconfigura la lista completa de monitores. Los lienzos que conservan
+    /// índice y tamaño no se tocan.
+    fn fijar_monitores(&mut self, el: &ActiveEventLoop, tamanos: Vec<(u32, u32)>) {
+        self.lienzos.truncate(tamanos.len());
+        for (i, &(w, h)) in tamanos.iter().enumerate().take(self.lienzos.len()) {
+            self.fijar_tamano(i, w, h);
+        }
+        self.anadir_lienzos(el, &tamanos);
+    }
+
+    /// Reanuda el lienzo `i`; si se perdió rotaciones mientras estaba parado,
+    /// se alinea con otro lienzo activo con un fundido desde su último cuadro.
+    fn reanudar(&mut self, i: usize, t: f64) {
+        if self.pausado {
+            return; // todos pararon a la vez: siguen alineados
+        }
+        let Some(par) = (0..self.lienzos.len()).find(|&j| j != i && !self.lienzos[j].pausado)
+        else {
+            return;
+        };
+        let (a, b) = if i < par {
+            let (x, y) = self.lienzos.split_at_mut(par);
+            (&mut x[i], &y[0])
+        } else {
+            let (x, y) = self.lienzos.split_at_mut(i);
+            (&mut y[0], &x[par])
+        };
+        a.rotador.sincronizar_con(&b.rotador, true, t);
+    }
+
+    /// Explorer se reinició (o la ventana murió): se suelta ventana y superficie del
+    /// lienzo 0, conservando su `Rotador`, y se recrea y reengancha.
     #[cfg(windows)]
     fn recrear_ventana(&mut self, el: &ActiveEventLoop) {
         eprintln!("lumen: la ventana se perdió (¿Explorer reiniciado?); se recrea");
-        self.superficie = None;
-        self.ventana = None;
         self.win.enganchada = false;
         self.win.reenganche = None;
         self.win.auto.fijar_ventana(0);
-        self.crear_ventana(el);
+        let Some(mon) = self.lienzos.first().map(|l| l.monitor) else {
+            return;
+        };
+        match self.crear_ventana(el, 0, mon.0, mon.1) {
+            Ok((v, s)) => {
+                let real = v.inner_size();
+                let l = &mut self.lienzos[0];
+                l.ventana = v;
+                l.superficie = s;
+                l.reuso.previo.clear();
+                // Misma simulación; solo se repinta el cuadro actual.
+                l.redimensionar(real);
+                l.solo_repintar = true;
+                l.pendiente = true;
+            }
+            Err(e) => {
+                self.error = Some(e);
+                el.exit();
+            }
+        }
     }
 
     /// Reintenta el enganche si toca; devuelve el próximo instante en que despertar.
@@ -537,22 +698,21 @@ impl App {
         if ahora < r.proximo {
             return Some(r.proximo);
         }
-        let v = self.ventana.clone()?;
-        let (mw, mh) = self.monitor?;
+        let l = self.lienzos.first_mut()?;
+        let v = l.ventana.clone();
+        let (mw, mh) = l.monitor;
         if crate::plataforma::enganchar(&v, mw, mh) {
             self.win.enganchada = true;
             self.win.reenganche = None;
             // Superficie nueva sobre la ventana ya enganchada y repintado completo.
             match crear_superficie(&v) {
-                Ok(s) => self.superficie = Some(s),
+                Ok(s) => l.superficie = s,
                 Err(e) => eprintln!("lumen: {e}"),
             }
-            self.reuso.previo.clear();
-            if let Some(r) = self.rotador.as_mut() {
-                r.forzar_completo();
-            }
-            self.solo_repintar = true;
-            self.pendiente = true;
+            l.reuso.previo.clear();
+            l.rotador.forzar_completo();
+            l.solo_repintar = true;
+            l.pendiente = true;
             return None;
         }
         if ahora >= r.limite {
@@ -570,8 +730,9 @@ impl App {
 
 impl ApplicationHandler<Evento> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.ventana.is_none() {
-            self.crear_ventana(el);
+        if self.lienzos.is_empty() {
+            let tamanos = self.tamanos_iniciales(el);
+            self.anadir_lienzos(el, &tamanos);
         }
     }
 
@@ -581,75 +742,72 @@ impl ApplicationHandler<Evento> for App {
             Evento::Orden(Orden::Pausa) => self.pausado = true,
             Evento::Orden(Orden::Sigue) => {
                 self.pausado = false;
-                self.pendiente = true;
+                self.marcar_pendiente();
+            }
+            Evento::Orden(Orden::PausaEn(i)) => {
+                if let Some(l) = self.lienzos.get_mut(i) {
+                    l.pausado = true;
+                }
+            }
+            Evento::Orden(Orden::SigueEn(i)) => {
+                if self.lienzos.get(i).is_some_and(|l| l.pausado) {
+                    self.lienzos[i].pausado = false;
+                    let t = self.tiempo();
+                    self.reanudar(i, t);
+                    self.lienzos[i].pendiente = true;
+                }
             }
             Evento::Orden(Orden::Siguiente) => {
                 let t = self.tiempo();
-                if let Some(r) = self.rotador.as_mut() {
-                    r.siguiente(t);
+                for l in &mut self.lienzos {
+                    l.rotador.siguiente(t);
                 }
                 self.volcar_avisos();
-                self.pendiente = true;
+                self.marcar_pendiente();
             }
             Evento::Orden(Orden::Recarga) => {
                 let t = self.tiempo();
-                if let Some(r) = self.rotador.as_mut() {
-                    if !r.recargar_lista(t) {
-                        r.recargar_actual(t);
+                for l in &mut self.lienzos {
+                    if !l.rotador.recargar_lista(t) {
+                        l.rotador.recargar_actual(t);
                     }
                 }
                 if let Some(v) = self.vigilante.as_mut() {
                     v.restablecer();
                 }
                 self.volcar_avisos();
-                self.pendiente = true;
+                self.marcar_pendiente();
             }
             #[cfg(windows)]
             Evento::Orden(Orden::VentanaPerdida) => {
                 if self
-                    .ventana
-                    .as_ref()
-                    .is_some_and(|v| !crate::plataforma::ventana_viva(v))
+                    .lienzos
+                    .first()
+                    .is_some_and(|l| !crate::plataforma::ventana_viva(&l.ventana))
                 {
                     self.recrear_ventana(el);
                 }
             }
-            Evento::Orden(Orden::Tamano(w, h)) => {
-                if self.monitor != Some((w, h)) {
-                    self.monitor = Some((w, h));
-                    // La región era del monitor anterior: la extensión reenvía la nueva.
-                    self.zonas = None;
-                    self.aplicar_tamano();
-                    if let Some(r) = self.rotador.as_mut() {
-                        r.fijar_visible(None);
-                    }
-                    self.listo
-                        .store(self.rotador.is_some(), std::sync::atomic::Ordering::SeqCst);
-                    self.pendiente = true;
+            Evento::Orden(Orden::Tamano(w, h)) => self.tamano_orden(0, w, h),
+            Evento::Orden(Orden::TamanoEn(i, w, h)) => self.tamano_orden(i, w, h),
+            Evento::Orden(Orden::Monitores(v)) => {
+                if self.lienzos.is_empty() {
+                    self.tamanos_previos = Some(v);
+                } else {
+                    self.fijar_monitores(el, v);
                 }
             }
-            Evento::Orden(Orden::Visible(zonas)) => {
-                // Si aún no hay rotador o monitor, el hilo del socket ya respondió `error`.
-                if let (Some(r), Some(mon)) = (self.rotador.as_mut(), self.monitor) {
-                    let tot = r.rect_total();
-                    r.fijar_visible(
-                        zonas
-                            .as_deref()
-                            .map(|z| rects_a_buffer(z, mon, (tot.w, tot.h))),
-                    );
-                    self.zonas = zonas;
-                    self.pendiente = true;
-                }
-            }
+            Evento::Orden(Orden::Visible(zonas)) => self.visible_orden(0, zonas),
+            Evento::Orden(Orden::VisibleEn(i, zonas)) => self.visible_orden(i, zonas),
             Evento::Cambio(Cambio::Carpeta(rutas)) => {
                 let t = self.tiempo();
-                if let Some(r) = self.rotador.as_mut() {
-                    if !r.recargar_lista(t) && r.usa_archivo(&rutas) {
-                        r.recargar_actual(t);
+                for l in &mut self.lienzos {
+                    if !l.rotador.recargar_lista(t) && l.rotador.usa_archivo(&rutas) {
+                        l.rotador.recargar_actual(t);
                     }
                 }
                 self.volcar_avisos();
-                self.pendiente = true;
+                self.marcar_pendiente();
             }
             Evento::Cambio(Cambio::Config) => self.recargar_config(),
             #[cfg(windows)]
@@ -667,25 +825,29 @@ impl ApplicationHandler<Evento> for App {
     #[cfg_attr(not(windows), allow(unused_variables))]
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
         match ev {
+            WindowEvent::CloseRequested => el.exit(),
             // El padre (Explorer) murió y arrastró a la ventana.
             #[cfg(windows)]
             WindowEvent::Destroyed => {
-                if self.ventana.as_ref().is_some_and(|v| v.id() == id) {
+                if self.lienzos.first().is_some_and(|l| l.ventana.id() == id) {
                     self.recrear_ventana(el);
                 }
             }
-            WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::Resized(tam) => self.redimensionar(tam),
+            WindowEvent::Resized(tam) => {
+                if let Some(l) = self.lienzos.iter_mut().find(|l| l.ventana.id() == id) {
+                    l.redimensionar(tam);
+                }
+            }
             WindowEvent::ScaleFactorChanged { .. } => {
-                if let Some(v) = &self.ventana {
-                    let tam = v.inner_size();
-                    self.redimensionar(tam);
+                if let Some(l) = self.lienzos.iter_mut().find(|l| l.ventana.id() == id) {
+                    let tam = l.ventana.inner_size();
+                    l.redimensionar(tam);
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Some(m) = self.rotador.as_mut() {
-                    m.forzar_completo();
-                    self.pendiente = true;
+                if let Some(l) = self.lienzos.iter_mut().find(|l| l.ventana.id() == id) {
+                    l.rotador.forzar_completo();
+                    l.pendiente = true;
                 }
             }
             _ => {}
@@ -698,31 +860,43 @@ impl ApplicationHandler<Evento> for App {
         #[cfg(not(windows))]
         let reintento: Option<Instant> = None;
         let t = self.tiempo();
-        let (Some(rot), Some(sup)) = (self.rotador.as_mut(), self.superficie.as_mut()) else {
-            el.set_control_flow(con_reintento(ControlFlow::Wait, reintento));
-            return;
-        };
-        // En pausa solo se sigue animando un fundido ya empezado.
-        let anima = !self.pausado || rot.en_fundido();
-        let vence = anima && rot.proximo_tick(t).is_some_and(|n| n <= t);
-        if self.pendiente || vence {
-            self.pendiente = false;
-            // En pausa (o tras reenganchar) se repinta el marco actual sin avanzar
-            // la simulación ni iniciar fundidos.
-            let sin_avanzar = std::mem::take(&mut self.solo_repintar) || self.pausado;
-            let rects = if sin_avanzar && !rot.en_fundido() {
-                rot.repintar(t)
-            } else {
-                rot.tick(t)
-            };
-            if !rects.is_empty()
-                && !presentar(sup, rot.marco(), rot.fundido(), &rects, &mut self.reuso)
-            {
-                rot.forzar_completo();
-                self.pendiente = true;
+        let global = self.pausado;
+        let mut siguiente: Option<f64> = None;
+        for l in &mut self.lienzos {
+            // En pausa (global o propia) solo se sigue animando un fundido ya empezado.
+            let pausa = global || l.pausado;
+            let anima = !pausa || l.rotador.en_fundido();
+            let vence = anima && l.rotador.proximo_tick(t).is_some_and(|n| n <= t);
+            if l.pendiente || vence {
+                l.pendiente = false;
+                // En pausa (o tras reenganchar) se repinta el marco actual sin avanzar
+                // la simulación ni iniciar fundidos.
+                let sin_avanzar = std::mem::take(&mut l.solo_repintar) || pausa;
+                let rects = if sin_avanzar && !l.rotador.en_fundido() {
+                    l.rotador.repintar(t)
+                } else {
+                    l.rotador.tick(t)
+                };
+                if !rects.is_empty()
+                    && !presentar(
+                        &mut l.superficie,
+                        l.rotador.marco(),
+                        l.rotador.fundido(),
+                        &rects,
+                        &mut l.reuso,
+                    )
+                {
+                    l.rotador.forzar_completo();
+                    l.pendiente = true;
+                }
+            }
+            // Solo cuentan los lienzos activos para el despertar.
+            if anima {
+                if let Some(n) = l.rotador.proximo_tick(t) {
+                    siguiente = Some(siguiente.map_or(n, |s| s.min(n)));
+                }
             }
         }
-        let siguiente = if !anima { None } else { rot.proximo_tick(t) };
         self.volcar_avisos();
         let flujo = match siguiente {
             Some(n) => despertar(self.inicio, n),
@@ -732,7 +906,38 @@ impl ApplicationHandler<Evento> for App {
     }
 }
 
-pub fn ejecutar(monitor: Option<(u32, u32)>) -> Result<(), String> {
+impl App {
+    fn tamano_orden(&mut self, i: usize, w: u32, h: u32) {
+        if self.lienzos.is_empty() {
+            // Aún sin ventanas: el tamaño se usa al crearlas.
+            let v = self.tamanos_previos.get_or_insert_with(Vec::new);
+            if i < v.len() {
+                v[i] = (w, h);
+            } else if i == v.len() {
+                v.push((w, h));
+            }
+            return;
+        }
+        self.fijar_tamano(i, w, h);
+    }
+
+    fn visible_orden(&mut self, i: usize, zonas: Option<Vec<RectMonitor>>) {
+        // Si el lienzo aún no existe, el hilo del socket ya respondió `error`.
+        let Some(l) = self.lienzos.get_mut(i) else {
+            return;
+        };
+        let tot = l.rotador.rect_total();
+        l.rotador.fijar_visible(
+            zonas
+                .as_deref()
+                .map(|z| rects_a_buffer(z, l.monitor, (tot.w, tot.h))),
+        );
+        l.zonas = zonas;
+        l.pendiente = true;
+    }
+}
+
+pub fn ejecutar(monitores: Option<Vec<(u32, u32)>>) -> Result<(), String> {
     #[cfg(windows)]
     let _instancia = crate::plataforma::instancia_unica()?;
     #[cfg(windows)]
@@ -763,21 +968,21 @@ pub fn ejecutar(monitor: Option<(u32, u32)>) -> Result<(), String> {
     el.set_control_flow(ControlFlow::Wait);
 
     let proxy = el.create_proxy();
-    let listo = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let listos = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     #[cfg(unix)]
-    let listo_socket = listo.clone();
+    let listos_socket = listos.clone();
     let proxy_vig = el.create_proxy();
     // En Windows no hay socket de control: la pausa es automática y la bandeja manda.
     #[cfg(unix)]
     let _socket = match control::ruta_socket() {
         Some(ruta) => {
             let p = proxy.clone();
-            let listo = listo_socket.clone();
+            let listos = listos_socket.clone();
             match control::escuchar(&ruta, move |o| {
-                // `visible` con región solo se puede aplicar con rotador y monitor.
-                if matches!(o, Orden::Visible(Some(_)))
-                    && !listo.load(std::sync::atomic::Ordering::SeqCst)
-                {
+                // Índice de monitor fuera de rango (o `visible` con región antes de
+                // tener lienzos) -> `error`.
+                let n = listos.load(std::sync::atomic::Ordering::SeqCst);
+                if !control::indice_valido(&o, n) {
                     return Entrega::Rechazada;
                 }
                 if p.send_event(Evento::Orden(o)).is_ok() {
@@ -857,18 +1062,13 @@ pub fn ejecutar(monitor: Option<(u32, u32)>) -> Result<(), String> {
     let mut app = App {
         cfg,
         ruta_cfg,
-        monitor,
+        tamanos_previos: monitores,
         vigilante,
         inicio: Instant::now(),
-        ventana: None,
-        superficie: None,
-        rotador: None,
-        zonas: None,
-        listo,
+        semilla: semilla_aleatoria(),
+        lienzos: Vec::new(),
+        listos,
         pausado: false,
-        pendiente: false,
-        solo_repintar: false,
-        reuso: Reuso::default(),
         error: None,
         #[cfg(windows)]
         win: Windows {
@@ -885,8 +1085,7 @@ pub fn ejecutar(monitor: Option<(u32, u32)>) -> Result<(), String> {
     // Destruir la ventana y obligar a Windows a repintar el fondo real.
     #[cfg(windows)]
     {
-        app.superficie = None;
-        app.ventana = None;
+        app.lienzos.clear();
         app.win.bandeja = None;
         crate::plataforma::restaurar_fondo();
     }
@@ -916,6 +1115,13 @@ mod tests {
             rects_a_buffer(&[m(2, 3, 4, 5)], (10, 10), (10, 10)),
             vec![r(2, 3, 4, 5)]
         );
+    }
+
+    #[test]
+    fn titulos_distinguibles() {
+        assert_eq!(titulo_ventana(0), "lumen-renderer");
+        assert_eq!(titulo_ventana(1), "lumen-renderer-1");
+        assert_eq!(titulo_ventana(7), "lumen-renderer-7");
     }
 
     #[test]

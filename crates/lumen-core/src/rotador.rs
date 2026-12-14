@@ -467,6 +467,39 @@ impl Rotador {
         }
     }
 
+    /// Identifica la escena en pantalla: (índice en la lista, semilla).
+    pub fn firma_escena(&self) -> Option<(usize, u64)> {
+        self.motor.as_ref().map(|_| (self.idx, self.semilla_actual))
+    }
+
+    /// Alinea este rotador con `otro` (misma carpeta, config y semilla base):
+    /// misma escena, misma semilla, contador de semillas y próxima rotación, para
+    /// que a partir de ahí elijan las mismas escenas con los mismos instantes.
+    /// Si ya muestran la misma escena solo se copia el reloj de rotación (sin
+    /// reiniciar nada). Con `fundir`, la escena distinta entra con el fundido normal
+    /// desde el último marco (sin salto visible); sin él, reemplaza al instante
+    /// (lienzo recién creado, aún sin nada visible).
+    pub fn sincronizar_con(&mut self, otro: &Rotador, fundir: bool, t: f64) {
+        if self.firma_escena() != otro.firma_escena() {
+            let Some(ruta) = otro.ruta_actual().map(Path::to_path_buf) else {
+                return;
+            };
+            let Some(i) = self.lista.iter().position(|x| *x == ruta) else {
+                return;
+            };
+            let Ok(esc) = Escena::cargar(&ruta) else {
+                return;
+            };
+            if !fundir {
+                self.fundido = None;
+            }
+            self.idx = i;
+            self.instalar(&esc, &ruta, otro.semilla_actual, fundir, t);
+        }
+        self.cuenta = otro.cuenta;
+        self.proxima_rot = otro.proxima_rot;
+    }
+
     pub fn escena_actual(&self) -> Option<&str> {
         self.nombre.as_deref()
     }
@@ -510,6 +543,71 @@ mod tests {
 
     fn todo_negro(p: &Pixmap) -> bool {
         p.data().chunks(4).all(|c| c == [0, 0, 0, 255])
+    }
+
+    #[test]
+    fn mismos_t_y_semilla_eligen_la_misma_escena_y_fundido() {
+        let d = dos();
+        let c = cfg(d.path(), 1);
+        let mut a = Rotador::new(d.path(), &c, 64, 48, 0.0, 9);
+        let mut b = Rotador::new(d.path(), &c, 128, 96, 0.0, 9);
+        for t in [0.0, 10.0, 60.0, 60.3, 60.6, 61.0, 120.0, 120.2, 121.0] {
+            a.tick(t);
+            b.tick(t);
+            assert_eq!(a.firma_escena(), b.firma_escena(), "t={t}");
+            assert_eq!(a.en_fundido(), b.en_fundido(), "t={t}");
+            assert_eq!(a.fundido().map(|f| f.1), b.fundido().map(|f| f.1), "t={t}");
+            assert_eq!(a.proximo_tick(t), b.proximo_tick(t), "t={t}");
+        }
+    }
+
+    #[test]
+    fn sincronizar_con_alinea_un_rotador_atrasado() {
+        let d = dos();
+        let c = cfg(d.path(), 1);
+        let mut a = Rotador::new(d.path(), &c, 64, 48, 0.0, 9);
+        let mut b = Rotador::new(d.path(), &c, 64, 48, 0.0, 9);
+        // `a` rota dos veces; `b` estuvo parado.
+        for t in [0.0, 60.0, 65.0, 120.0, 125.0] {
+            a.tick(t);
+        }
+        b.tick(0.0);
+        assert_ne!(a.firma_escena(), b.firma_escena());
+        b.sincronizar_con(&a, false, 125.0);
+        b.tick(125.0);
+        assert_eq!(a.firma_escena(), b.firma_escena());
+        assert_eq!(a.proximo_tick(125.0), b.proximo_tick(125.0));
+        // A partir de aquí siguen igual.
+        for t in [125.5, 180.0, 185.0, 240.0] {
+            a.tick(t);
+            b.tick(t);
+            assert_eq!(a.firma_escena(), b.firma_escena(), "t={t}");
+        }
+    }
+
+    #[test]
+    fn reanudar_con_escena_distinta_funde_desde_el_marco_congelado() {
+        let d = dos();
+        let c = cfg(d.path(), 1);
+        let mut a = Rotador::new(d.path(), &c, 64, 48, 0.0, 9);
+        let mut b = Rotador::new(d.path(), &c, 64, 48, 0.0, 9);
+        for t in [0.0, 60.0, 65.0] {
+            a.tick(t);
+        }
+        b.tick(0.0);
+        let congelado = b.marco().data().to_vec();
+        assert_ne!(a.firma_escena(), b.firma_escena());
+        b.sincronizar_con(&a, true, 65.0);
+        assert_eq!(a.firma_escena(), b.firma_escena());
+        b.tick(65.0);
+        // Primer cuadro: sigue siendo el congelado (a = 0), no la escena nueva.
+        let (saliente, alfa) = b.fundido().expect("fundido en curso");
+        assert_eq!(alfa, 0.0);
+        assert_eq!(saliente.data(), &congelado[..]);
+        // Al acabar el fundido queda sincronizado.
+        b.tick(65.0 + 10.0);
+        assert!(!b.en_fundido());
+        assert_eq!(a.firma_escena(), b.firma_escena());
     }
 
     #[test]
