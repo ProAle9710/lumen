@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod bandeja;
 mod control;
+mod monitores;
 #[cfg(windows)]
 mod pausa;
 #[cfg(windows)]

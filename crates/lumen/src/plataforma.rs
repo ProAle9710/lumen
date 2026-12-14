@@ -1,14 +1,21 @@
 //! Específico de Windows: ventana detrás de los iconos (técnica WorkerW),
 //! instancia única y restauración del fondo.
 
+use crate::monitores::{self, RectV};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
+use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT,
-    MAX_PATH, POINT, WPARAM,
+    MAX_PATH, POINT, RECT, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, HDC, HMONITOR, MONITORINFO,
+};
+
+/// `MONITORINFO::dwFlags`: monitor principal (no la exporta windows-sys).
+const MONITORINFOF_PRIMARY: u32 = 1;
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -115,30 +122,79 @@ pub fn ventana_viva(v: &Window) -> bool {
     hwnd_de(v).is_some_and(|h| unsafe { IsWindow(h) } != 0)
 }
 
-/// Coloca la ventana hija cubriendo el monitor principal.
-fn posicionar(hwnd: HWND, padre: HWND, mw: u32, mh: u32, flags: u32) {
-    // Origen del monitor principal (0,0 en pantalla) en coordenadas del padre;
-    // correcto aunque el escritorio virtual tenga origen negativo.
+unsafe extern "system" fn recoger_monitor(
+    m: HMONITOR,
+    _hdc: HDC,
+    _r: *mut RECT,
+    lp: LPARAM,
+) -> BOOL {
+    // SAFETY: `lp` es el `&mut Vec<(RectV, bool)>` que pasa `monitores` y vive toda
+    // la enumeración (síncrona); `mi` se inicializa con `cbSize`.
+    unsafe {
+        let v = &mut *(lp as *mut Vec<(RectV, bool)>);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(m, &mut mi) != 0 {
+            let r = mi.rcMonitor;
+            v.push((
+                RectV::desde_bordes(r.left, r.top, r.right, r.bottom),
+                mi.dwFlags & MONITORINFOF_PRIMARY != 0,
+            ));
+        }
+    }
+    1
+}
+
+/// Monitores en coordenadas de pantalla virtual (píxeles físicos: el proceso es
+/// DPI-aware per-monitor v2, ver `ventana::ejecutar`), el principal primero y el
+/// resto por (x, y). Vacío si la enumeración falla. Debe llamarse con el proceso
+/// ya DPI-aware (tras crear el bucle de winit); si no, Windows virtualiza los rects.
+pub fn monitores() -> Vec<RectV> {
+    let mut v: Vec<(RectV, bool)> = Vec::new();
+    // SAFETY: HDC y recorte nulos = todos los monitores; `v` vive hasta que la
+    // enumeración (síncrona) termina.
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(recoger_monitor),
+            &mut v as *mut Vec<(RectV, bool)> as LPARAM,
+        );
+    }
+    let mut m = monitores::ordenar(v);
+    m.truncate(crate::ventana::MAX_LIENZOS);
+    m
+}
+
+/// Coloca la ventana hija sobre el rect `r` (coordenadas de pantalla virtual).
+fn posicionar(hwnd: HWND, padre: HWND, r: &RectV, flags: u32) {
+    // Imagen del (0,0) de pantalla en el cliente del padre; el rect virtual (que
+    // puede tener x/y negativos) se traslada con ella.
     let mut p = POINT { x: 0, y: 0 };
     // SAFETY: `hwnd` y `padre` son ventanas vivas; `p` es local.
     unsafe {
         MapWindowPoints(null_mut(), padre, &mut p, 1);
+    }
+    let (x, y) = monitores::a_coords_padre(r, (p.x, p.y));
+    let (w, h) = r.tamano();
+    // SAFETY: `hwnd` es una ventana viva.
+    unsafe {
         SetWindowPos(
             hwnd,
             HWND_TOP,
-            p.x,
-            p.y,
-            mw.max(1) as i32,
-            mh.max(1) as i32,
+            x,
+            y,
+            w as i32,
+            h as i32,
             SWP_NOACTIVATE | flags,
         );
     }
 }
 
 /// Convierte la ventana (oculta) en hija del WorkerW, la muestra y cubre el
-/// monitor principal. `false` si el shell aún no está listo o algo falló: el
+/// monitor `r`. `false` si el shell aún no está listo o algo falló: el
 /// llamador reintenta y la ventana sigue oculta.
-pub fn enganchar(v: &Window, mw: u32, mh: u32) -> bool {
+pub fn enganchar(v: &Window, r: &RectV) -> bool {
     let Some(hwnd) = hwnd_de(v) else {
         eprintln!("lumen: no se pudo obtener el HWND de la ventana");
         return false;
@@ -176,17 +232,18 @@ pub fn enganchar(v: &Window, mw: u32, mh: u32) -> bool {
             return false;
         }
     }
-    posicionar(hwnd, padre, mw, mh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    posicionar(hwnd, padre, r, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     true
 }
 
-/// Recoloca la ventana ya enganchada (cambio de resolución del monitor principal).
-pub fn reposicionar(v: &Window, mw: u32, mh: u32) {
+/// Recoloca la ventana ya enganchada sobre el rect `r` (cambio de resolución o
+/// de disposición de monitores).
+pub fn reposicionar(v: &Window, r: &RectV) {
     let Some(hwnd) = hwnd_de(v) else { return };
     // SAFETY: HWND propio.
     let padre = unsafe { GetParent(hwnd) };
     if !padre.is_null() {
-        posicionar(hwnd, padre, mw, mh, 0);
+        posicionar(hwnd, padre, r, 0);
     }
 }
 
