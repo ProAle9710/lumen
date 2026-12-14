@@ -1,0 +1,17 @@
+nombre = "ASCII Ciudad"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "ciudad"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+velocidad = 1.0             # escala del tiempo (ventanas, agua, tren); 0 = quieto
+horizonte = 0.58            # fila de la orilla, fracción del alto
+densidad = 0.6              # proporción de ventanas encendidas
+tren = true                 # tren que cruza el puente
+periodo_tren = 40.0         # segundos entre trenes
+estrellas = true            # estrellas tenues, algunas titilan
+luna = true                 # luna creciente y su estela en el agua
