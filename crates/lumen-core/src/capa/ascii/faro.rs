@@ -66,13 +66,18 @@ fn subir(rej: &mut Rejilla, x: i32, y: i32, ch: u8, nivel: u8) {
 }
 
 /// Sobreexposición: mezcla "pantalla" de la celda con un brillo `h` (0..1).
-/// Con `h` alto sustituye también el carácter por el de la rampa densa.
-fn quemar(rej: &mut Rejilla, x: i32, y: i32, h: f64) {
+/// Con `oculta`, el brillo propio de la celda se atenúa con `h` (la torre se
+/// funde con el resplandor). Con `h` alto sustituye también el carácter por el de la rampa densa.
+fn quemar(rej: &mut Rejilla, x: i32, y: i32, h: f64, oculta: bool) {
     if x < 0 || y < 0 || x >= rej.cols || y >= rej.filas || h < 0.05 {
         return;
     }
     let (ch, niv) = rej.celdas[(y * rej.cols + x) as usize];
-    let b0 = niv as f64 / NIVELES as f64;
+    let mut b0 = niv as f64 / NIVELES as f64;
+    if oculta {
+        // Objeto sólido: el resplandor lo tapa en proporción a h.
+        b0 *= 1.0 - h.min(1.0);
+    }
     let nv = 1.0 - (1.0 - b0) * (1.0 - h.min(1.0));
     let nivel = ((nv * NIVELES as f64).round() as u8).clamp(1, NIVELES);
     let ch = if niv == 0 || h > 0.2 {
@@ -293,7 +298,7 @@ impl Faro {
         let (cols, filas) = (rej.cols, rej.filas);
         // Velo: sube el brillo de toda la escena; el cielo vacío se enciende
         // de forma tramada (umbral por celda) para no aparecer en bloque.
-        let velo = 0.12 * g;
+        let velo = 0.06 * g;
         if velo > 0.01 {
             for fy in 0..filas {
                 for fx in 0..cols {
@@ -313,19 +318,25 @@ impl Faro {
                 }
             }
         }
-        // Halo: radio y brillo crecen con g; centro saturado, caída suave.
-        let rmax = 0.55 * filas as f64;
-        let r = 3.0 + (rmax - 3.0) * g.powf(0.85);
-        let amp = 3.2 * g.powf(0.7);
+        // Halo: núcleo pequeño saturado y caída tipo 1/(1+(d/s)²) hacia fuera,
+        // con una ventana suave que lo funde con la noche sin aro de corte.
+        // Las celdas son casi cuadradas (16x16 px en 16:9), distancia euclídea.
+        let gs = g.sqrt();
+        let sig = (0.1 * filas as f64 * gs).max(1.0);
+        let a = 14.0 * g;
+        let r = 0.8 * filas as f64 * gs + 4.0;
         let (ri, r2) = (r.ceil() as i32 + 1, r * r);
         let (lx, ly) = (self.lx.floor() as i32, self.ly.floor() as i32);
         for fy in (ly - ri).max(0)..=(ly + ri).min(filas - 1) {
             for fx in (lx - ri).max(0)..=(lx + ri).min(cols - 1) {
                 let (dx, dy) = (fx as f64 + 0.5 - self.lx, fy as f64 + 0.5 - self.ly);
-                let v = 1.0 - (dx * dx + dy * dy) / r2;
-                if v > 0.0 {
+                let d2 = dx * dx + dy * dy;
+                let w = 1.0 - d2 / r2;
+                if w > 0.0 {
+                    let raw = a * w * w / (1.0 + d2 / (sig * sig));
+                    let solido = self.fijo[(fy * cols + fx) as usize] != VACIA;
                     // Saturación suave (película quemada), no un recorte duro.
-                    quemar(rej, fx, fy, 1.0 - (-amp * v * v).exp());
+                    quemar(rej, fx, fy, 1.0 - (-raw).exp(), solido);
                 }
             }
         }
@@ -352,12 +363,12 @@ impl Faro {
                 let pasos = l as i32;
                 for k in 1..=pasos {
                     let f = 1.0 - k as f64 / l;
-                    let h = lg.sqrt() * f.powf(0.6);
+                    let h = 1.1 * lg.sqrt() * f.powf(1.3);
                     let (px, py) = (lx + (sg * sx) as i32 * k, ly + (sg * sy) as i32 * k);
-                    quemar(rej, px, py, h);
+                    quemar(rej, px, py, h, false);
                     if sy == 0.0 {
-                        quemar(rej, px, py + 1, h * 0.35);
-                        quemar(rej, px, py - 1, h * 0.35);
+                        quemar(rej, px, py + 1, h * 0.35, false);
+                        quemar(rej, px, py - 1, h * 0.35, false);
                     }
                 }
             }
