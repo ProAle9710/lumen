@@ -12,3 +12,4 @@ velocidad = 4.0             # giro del haz en vueltas/min (0 = quieto)
 horizonte = 0.55            # fila del horizonte, fracción del alto
 lado = "derecha"            # lado del promontorio: "derecha" o "izquierda"
 estrellas = true            # estrellas tenues, algunas titilan
+deslumbrar = 1.0           # deslumbramiento al apuntar el haz al espectador, 0..1 (0 = sin él)

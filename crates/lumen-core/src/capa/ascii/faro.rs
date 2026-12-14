@@ -10,7 +10,7 @@ use super::{
 };
 
 /// Claves TOML propias de este modo.
-pub(crate) const CLAVES: &[&str] = &["velocidad", "horizonte", "lado", "estrellas"];
+pub(crate) const CLAVES: &[&str] = &["velocidad", "horizonte", "lado", "estrellas", "deslumbrar"];
 
 /// Altura de la cámara sobre el agua y número de curvas de profundidad.
 const CAMARA: f64 = 3.0;
@@ -19,6 +19,9 @@ const Z_LEJOS: f64 = 70.0;
 /// Alcance del haz sobre el agua (fracción del ancho).
 const ALCANCE: f64 = 0.42;
 const MAR: &[u8] = b".:-=+*#@";
+/// Exponente del lóbulo del deslumbramiento: cos^24 del ángulo entre el haz y
+/// la dirección al espectador (anchura a media altura ~0,5 rad, ~1,2 s a 4 vueltas/min).
+const LOBULO: i32 = 14;
 
 /// Onda: número de onda (kx, kz), amplitud, frecuencia y fase.
 struct Onda {
@@ -33,6 +36,8 @@ struct Faro {
     fps: u32,
     vel: f64,
     estrellas: bool,
+    /// Intensidad del deslumbramiento (0 = desactivado).
+    deslum: f64,
     semilla: u64,
     olas: Vec<Onda>,
     hy: f64,
@@ -60,6 +65,29 @@ fn subir(rej: &mut Rejilla, x: i32, y: i32, ch: u8, nivel: u8) {
     }
 }
 
+/// Sobreexposición: mezcla "pantalla" de la celda con un brillo `h` (0..1).
+/// Con `oculta`, el brillo propio de la celda se atenúa con `h` (la torre se
+/// funde con el resplandor). Con `h` alto sustituye también el carácter por el de la rampa densa.
+fn quemar(rej: &mut Rejilla, x: i32, y: i32, h: f64, oculta: bool) {
+    if x < 0 || y < 0 || x >= rej.cols || y >= rej.filas || h < 0.05 {
+        return;
+    }
+    let (ch, niv) = rej.celdas[(y * rej.cols + x) as usize];
+    let mut b0 = niv as f64 / NIVELES as f64;
+    if oculta {
+        // Objeto sólido: el resplandor lo tapa en proporción a h.
+        b0 *= 1.0 - h.min(1.0);
+    }
+    let nv = 1.0 - (1.0 - b0) * (1.0 - h.min(1.0));
+    let nivel = ((nv * NIVELES as f64).round() as u8).clamp(1, NIVELES);
+    let ch = if niv == 0 || h > 0.2 {
+        MAR[((nv * MAR.len() as f64) as usize).min(MAR.len() - 1)]
+    } else {
+        ch
+    };
+    rej.set(x, y, ch, nivel);
+}
+
 /// Perfil del promontorio en la columna `x`: (borde superior, borde inferior).
 fn perfil_roca(sem: u64, x: f64, xl: f64, ancho: f64, y_r: f64, base: f64) -> Option<(f64, f64)> {
     let dxn = (x - xl).abs() / ancho;
@@ -81,6 +109,7 @@ pub(crate) fn nuevo(
     let vel = num_rango(p, "velocidad", 4.0, 0.0, 60.0, avisos);
     let hor = num_rango(p, "horizonte", 0.55, 0.3, 0.7, avisos);
     let estrellas = bool_param(p, "estrellas", true, avisos);
+    let deslum = num_rango(p, "deslumbrar", 1.0, 0.0, 1.0, avisos);
     let lado = texto_param(p, "lado", "derecha", false, avisos);
     let lado = String::from_utf8_lossy(&lado).to_lowercase();
     let der = match lado.as_str() {
@@ -198,6 +227,7 @@ pub(crate) fn nuevo(
         fps: ctx.fps,
         vel,
         estrellas,
+        deslum,
         semilla: sem,
         olas,
         hy,
@@ -252,6 +282,95 @@ impl Faro {
                 }
                 let idx = ((i * MAR.len() as f64) as usize).min(MAR.len() - 1);
                 subir(rej, fx, fy, MAR[idx], 1 + (i.min(1.0) * 7.0).round() as u8);
+            }
+        }
+    }
+}
+
+impl Faro {
+    /// Sobreexposición de cámara con intensidad `g` (0..1), compuesta por
+    /// encima de todo: velo general, halo radial y rayos de lente. Todo es
+    /// función continua de `g`.
+    fn deslumbrar(&self, rej: &mut Rejilla, g: f64) {
+        if g < 0.002 {
+            return;
+        }
+        let (cols, filas) = (rej.cols, rej.filas);
+        // Velo: sube el brillo de toda la escena; el cielo vacío se enciende
+        // de forma tramada (umbral por celda) para no aparecer en bloque.
+        let velo = 0.06 * g;
+        if velo > 0.01 {
+            for fy in 0..filas {
+                for fx in 0..cols {
+                    let i = (fy * cols + fx) as usize;
+                    let u = unitario(hash(self.semilla ^ 0x91, fx as i64, fy as i64, 0));
+                    if rej.celdas[i].1 > 0 {
+                        // Redondeo tramado: celdas del mismo nivel no saltan a la vez.
+                        let (ch, niv) = rej.celdas[i];
+                        let b = 1.0 - (1.0 - niv as f64 / NIVELES as f64) * (1.0 - velo);
+                        let n = ((b * NIVELES as f64 + u - 0.5).round() as u8).clamp(niv, NIVELES);
+                        rej.celdas[i] = (ch, n);
+                    } else {
+                        if velo > 0.01 + 0.08 * u {
+                            rej.set(fx, fy, b'.', 1);
+                        }
+                    }
+                }
+            }
+        }
+        // Halo: núcleo pequeño saturado y caída tipo 1/(1+(d/s)²) hacia fuera,
+        // con una ventana suave que lo funde con la noche sin aro de corte.
+        // Las celdas son casi cuadradas (16x16 px en 16:9), distancia euclídea.
+        let gs = g.sqrt();
+        let sig = (0.1 * filas as f64 * gs).max(1.0);
+        let a = 14.0 * g;
+        let r = 0.8 * filas as f64 * gs + 4.0;
+        let (ri, r2) = (r.ceil() as i32 + 1, r * r);
+        let (lx, ly) = (self.lx.floor() as i32, self.ly.floor() as i32);
+        for fy in (ly - ri).max(0)..=(ly + ri).min(filas - 1) {
+            for fx in (lx - ri).max(0)..=(lx + ri).min(cols - 1) {
+                let (dx, dy) = (fx as f64 + 0.5 - self.lx, fy as f64 + 0.5 - self.ly);
+                let d2 = dx * dx + dy * dy;
+                let w = 1.0 - d2 / r2;
+                if w > 0.0 {
+                    let raw = a * w * w / (1.0 + d2 / (sig * sig));
+                    let solido = self.fijo[(fy * cols + fx) as usize] != VACIA;
+                    // Saturación suave (película quemada), no un recorte duro.
+                    quemar(rej, fx, fy, 1.0 - (-raw).exp(), solido);
+                }
+            }
+        }
+        // Rayos de lente: horizontal, vertical y diagonales, finos.
+        let lg = g.powf(1.3);
+        let largo = [0.42 * cols as f64 * lg, 0.5 * filas as f64 * lg];
+        let dirs: [(f64, f64, f64); 6] = [
+            (1.0, 0.0, largo[0]),
+            (-1.0, 0.0, largo[0]),
+            (0.0, 1.0, largo[1]),
+            (0.0, -1.0, largo[1]),
+            (1.0, 1.0, 0.8 * largo[0]),
+            (1.0, -1.0, 0.8 * largo[0]),
+        ];
+        for &(sx, sy, l) in &dirs {
+            if l < 2.0 {
+                continue;
+            }
+            // Las diagonales se recorren en ambos sentidos.
+            for sg in [1.0, -1.0] {
+                if (sx == 0.0 || sy == 0.0) && sg < 0.0 {
+                    continue;
+                }
+                let pasos = l as i32;
+                for k in 1..=pasos {
+                    let f = 1.0 - k as f64 / l;
+                    let h = 1.1 * lg.sqrt() * f.powf(1.3);
+                    let (px, py) = (lx + (sg * sx) as i32 * k, ly + (sg * sy) as i32 * k);
+                    quemar(rej, px, py, h, false);
+                    if sy == 0.0 {
+                        quemar(rej, px, py + 1, h * 0.35, false);
+                        quemar(rej, px, py - 1, h * 0.35, false);
+                    }
+                }
             }
         }
     }
@@ -404,6 +523,14 @@ impl Generador for Faro {
                 subir(rej, fx, fy, MAR[idx], 1 + (i.min(1.0) * 7.0).round() as u8);
             }
         }
+
+        // Deslumbramiento: cámara en +z; el haz que mira al espectador tiene
+        // cos = 1 (el dibujado pasa "de frente", vx = 0). Al ser opuestos,
+        // |cos| cubre ambos (dos veces por vuelta).
+        if self.deslum > 0.0 {
+            let g = ang.cos().abs().powi(LOBULO) * self.deslum;
+            self.deslumbrar(rej, g);
+        }
     }
 
     fn anima(&self) -> bool {
@@ -452,8 +579,71 @@ mod tests {
                 .zip(&b.celdas)
                 .filter(|(x, y)| x != y)
                 .count();
-            assert!(cambian < a.celdas.len() / 4, "j={j}: cambian {cambian}");
+            // 30 %: el halo del deslumbramiento puede cambiar ~25 % en su subida.
+            assert!(
+                cambian < a.celdas.len() * 3 / 10,
+                "j={j}: cambian {cambian}"
+            );
         }
+    }
+
+    /// Recorre una vuelta completa del haz (15 s a 4 vueltas/min, 15 fps) y
+    /// mide la fracción de celdas que cambian entre ticks consecutivos. El
+    /// resto de la escena (mar) cambia ~3 % por tick; el halo del
+    /// deslumbramiento añade como mucho su anillo creciente, así que se
+    /// acota a 30 % (medido ~25 % en la subida del pico; un halo que apareciese de golpe superaría el
+    /// 50 %).
+    #[test]
+    fn deslumbramiento_gradual_en_una_vuelta() {
+        let mut g = gen();
+        let (mut a, mut b) = (Rejilla::nueva(120, 68), Rejilla::nueva(120, 68));
+        let mut max = 0.0f64;
+        g.calcular(0, &mut a);
+        for j in 1..=225 {
+            g.calcular(j, &mut b);
+            let cambian = a
+                .celdas
+                .iter()
+                .zip(&b.celdas)
+                .filter(|(x, y)| x != y)
+                .count();
+            max = max.max(cambian as f64 / a.celdas.len() as f64);
+            std::mem::swap(&mut a, &mut b);
+        }
+        assert!(max < 0.30, "máximo de celdas cambiadas por tick: {max}");
+    }
+
+    #[test]
+    fn deslumbramiento_tapa_la_torre_y_cero_lo_desactiva() {
+        let ctx = ComunCtx {
+            cols: 120,
+            filas: 68,
+            semilla: 7,
+            fps: 15,
+        };
+        let mk = |src: &str, av: &mut Vec<String>| nuevo(&src.parse().unwrap(), &ctx, av);
+        let (mut con, mut sin) = (
+            mk("", &mut Vec::new()),
+            mk("deslumbrar = 0.0", &mut Vec::new()),
+        );
+        let (mut rc, mut rs) = (Rejilla::nueva(120, 68), Rejilla::nueva(120, 68));
+        // Pico: ang = 0 (j = 0) y a la mitad de la vuelta (j = 112,5 no es
+        // entero; j = 0 basta). Lejos del pico: cuarto de vuelta (j = 56).
+        con.calcular(0, &mut rc);
+        sin.calcular(0, &mut rs);
+        let dens = |r: &Rejilla| r.celdas.iter().filter(|c| c.1 >= NIVELES - 1).count();
+        assert!(
+            dens(&rc) > dens(&rs) + 400,
+            "{} vs {}",
+            dens(&rc),
+            dens(&rs)
+        );
+        con.calcular(56, &mut rc);
+        sin.calcular(56, &mut rs);
+        assert_eq!(rc.celdas, rs.celdas, "sin deslumbramiento fuera del pico");
+        let mut av = Vec::new();
+        mk("deslumbrar = 3.0", &mut av);
+        assert!(av.iter().any(|m| m.contains("deslumbrar")), "{av:?}");
     }
 
     #[test]
@@ -490,5 +680,11 @@ mod tests {
             g.calcular(j, &mut r);
         }
         eprintln!("faro: {:?} por tick", t0.elapsed() / 300);
+        // Pico del deslumbramiento (haz de frente: ang = 0 a vueltas enteras).
+        let t0 = std::time::Instant::now();
+        for _ in 0..300 {
+            g.calcular(0, &mut r);
+        }
+        eprintln!("faro (pico): {:?} por tick", t0.elapsed() / 300);
     }
 }
