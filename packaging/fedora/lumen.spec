@@ -65,6 +65,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lumen.desktop
 %{_datadir}/applications/lumen.desktop
 
 %changelog
+* Mon Dec 14 2026 Lumen <noreply@github.com> - 0.2.3-1
+- Faro como primera escena (opción `primera` en la configuración)
+
 * Mon Dec 14 2026 Lumen <noreply@github.com> - 0.2.2-1
 - Planeta: la Tierra real (continentes, nubes, hielo polar y luz) en lugar de un planeta inventado
 - Escenas nuevas: velero, ciudad y tormenta (17 en total)
