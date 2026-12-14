@@ -12,6 +12,8 @@ pub struct Config {
     pub fps_max: u32,
     pub rotar_cada: u32,
     pub orden: Orden,
+    /// Escena (nombre sin extensión) que va siempre la primera; vacío = desactivado.
+    pub primera: String,
     pub pausar_con_foco: bool,
     pub pausar_maximizada: bool,
     /// Solo pintar la parte visible del fondo (la extensión envía `visible todo` si es false).
@@ -32,6 +34,7 @@ impl Default for Config {
             fps_max: 10,
             rotar_cada: 10,
             orden: Orden::Alfabetico,
+            primera: "ascii-faro".to_string(),
             pausar_con_foco: false,
             pausar_maximizada: true,
             // Desactivada por defecto hasta probarla en vivo; después pasará a true.
@@ -202,6 +205,12 @@ impl Config {
                     )),
                 },
                 None => tipo_malo("orden", "texto", &mut avisos),
+            }
+        }
+        if let Some(v) = tabla.get("primera") {
+            match v.as_str() {
+                Some(p) => cfg.primera = p.trim().to_string(),
+                None => tipo_malo("primera", "texto", &mut avisos),
             }
         }
         for (clave, campo) in [
@@ -459,6 +468,19 @@ mod tests {
             expandir_con("~/x", Some("/h")).unwrap(),
             PathBuf::from("/h/x")
         );
+    }
+
+    #[test]
+    fn primera_por_defecto_y_parseo() {
+        assert_eq!(Config::default().primera, "ascii-faro");
+        let (c, a) = Config::desde_str("primera = \"otra\"\n");
+        assert_eq!(c.primera, "otra");
+        assert!(a.is_empty());
+        let (c, _) = Config::desde_str("primera = \"\"\n");
+        assert_eq!(c.primera, "");
+        let (c, a) = Config::desde_str("primera = 3\n");
+        assert_eq!(c.primera, "ascii-faro");
+        assert_eq!(a.len(), 1);
     }
 
     #[test]

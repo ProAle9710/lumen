@@ -50,6 +50,7 @@ Lumen lee `~/.config/lumen/config.toml`. Todas las claves son opcionales:
 | `fps_max` | `10` | Tope de fotogramas por segundo (1–60). |
 | `rotar_cada` | `10` | Minutos entre escenas; `0` desactiva la rotación (0–1440). |
 | `orden` | `"alfabetico"` | `"alfabetico"` o `"aleatorio"`. |
+| `primera` | `"ascii-faro"` | Escena (nombre sin extensión) que va siempre la primera: la que se muestra al arrancar y la primera de la rotación, también con `orden = "aleatorio"`. Vacío (`""`) la desactiva; si no existe en la carpeta se ignora. |
 | `escala` | `1.0` | Resolución de dibujo (0.25–1.0). |
 | `pausar_con_foco` | `false` | Pausa mientras hay una ventana con foco. |
 | `pausar_maximizada` | `true` | Pausa si una ventana maximizada tapa el fondo. |

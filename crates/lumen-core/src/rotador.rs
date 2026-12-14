@@ -38,6 +38,7 @@ pub struct Rotador {
     fps_max: u32,
     rotar_cada: u32,
     orden: Orden,
+    primera: String,
     ancho: u32,
     alto: u32,
     semilla_base: u64,
@@ -100,6 +101,7 @@ impl Rotador {
             fps_max: cfg.fps_max.max(1),
             rotar_cada: cfg.rotar_cada,
             orden: cfg.orden,
+            primera: cfg.primera.clone(),
             ancho: ancho.max(1),
             alto: alto.max(1),
             semilla_base,
@@ -136,6 +138,16 @@ impl Rotador {
             for i in (1..self.lista.len()).rev() {
                 s = mezclar(s);
                 self.lista.swap(i, (s % (i as u64 + 1)) as usize);
+            }
+        }
+        // La escena `primera` (si existe) va en la posición 0; el resto conserva su orden.
+        if !self.primera.is_empty() {
+            let pos = self
+                .lista
+                .iter()
+                .position(|p| p.file_stem().is_some_and(|n| n == self.primera.as_str()));
+            if let Some(i) = pos {
+                self.lista[..=i].rotate_right(1);
             }
         }
     }
@@ -437,8 +449,9 @@ impl Rotador {
             self.rotar_cada = cfg.rotar_cada;
             self.programar_rotacion(t);
         }
-        if cfg.orden != self.orden {
+        if cfg.orden != self.orden || cfg.primera != self.primera {
             self.orden = cfg.orden;
+            self.primera = cfg.primera.clone();
             let actual = self.ruta_actual().map(Path::to_path_buf);
             self.ordenar();
             if let Some(i) = actual.and_then(|p| self.lista.iter().position(|x| *x == p)) {
@@ -550,6 +563,43 @@ mod tests {
         fs::write(d.path().join("a.toml"), A).unwrap();
         fs::write(d.path().join("b.toml"), B).unwrap();
         d
+    }
+
+    fn nombres(r: &Rotador) -> Vec<String> {
+        r.lista
+            .iter()
+            .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn tres(primera: &str, orden: Orden) -> Rotador {
+        let d = tempfile::tempdir().unwrap();
+        for n in ["a", "ascii-faro", "z"] {
+            fs::write(d.path().join(format!("{n}.toml")), A).unwrap();
+        }
+        let mut c = cfg(d.path(), 0);
+        c.primera = primera.to_string();
+        c.orden = orden;
+        let mut r = Rotador::new(d.path(), &c, 8, 8, 0.0, 42);
+        r.ordenar();
+        r
+    }
+
+    #[test]
+    fn primera_coloca_el_faro_el_primero() {
+        let r = tres("ascii-faro", Orden::Alfabetico);
+        assert_eq!(nombres(&r), ["ascii-faro", "a", "z"]);
+        let r = tres("ascii-faro", Orden::Aleatorio);
+        assert_eq!(nombres(&r)[0], "ascii-faro");
+        assert_eq!(nombres(&r).len(), 3);
+    }
+
+    #[test]
+    fn primera_inexistente_o_vacia_no_cambia_el_orden() {
+        let r = tres("no-existe", Orden::Alfabetico);
+        assert_eq!(nombres(&r), ["a", "ascii-faro", "z"]);
+        let r = tres("", Orden::Alfabetico);
+        assert_eq!(nombres(&r), ["a", "ascii-faro", "z"]);
     }
 
     fn todo_negro(p: &Pixmap) -> bool {
