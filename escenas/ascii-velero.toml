@@ -1,0 +1,15 @@
+nombre = "ASCII Velero"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "velero"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+velocidad = 1.0             # ritmo del oleaje y del titileo (0 = quieto)
+horizonte = 0.58            # fila del horizonte, fracción del alto
+lado = "derecha"            # lado del barco: "derecha" o "izquierda" (la luna, al otro)
+estrellas = true            # estrellas tenues, algunas titilan
+fugaces = true              # estrella fugaz de vez en cuando
