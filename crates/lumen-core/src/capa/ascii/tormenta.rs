@@ -6,14 +6,14 @@
 //! fino, nace en las nubes, no pasa del horizonte y también aparece y se
 //! desvanece. Función pura del tick, sin estado.
 
-use super::{hash, num_rango, suave, unitario, ComunCtx, Generador, Rejilla, NIVELES, VACIA};
+use super::{hash, num_rango, suave, unitario, ComunCtx, Generador, Rejilla, NIVELES};
 
 /// Claves TOML propias de este modo.
 pub(crate) const CLAVES: &[&str] = &["horizonte", "lluvia", "relampagos", "viento", "velocidad"];
 
 /// Altura de la cámara sobre el agua y número de curvas de profundidad.
 const CAMARA: f64 = 3.0;
-const CURVAS: usize = 40;
+const CURVAS: usize = 32;
 const Z_LEJOS: f64 = 70.0;
 /// Retícula de ruido (potencias de 2: envuelve sin costuras).
 const RW: usize = 128;
@@ -22,7 +22,7 @@ const RH: usize = 64;
 const ATAQUE: f64 = 0.4;
 const DECAE: f64 = 1.7;
 /// Ramas de caracteres de las nubes (de tenue a denso).
-const NUBE: &[u8] = b".:-=+*#";
+const NUBE: &[u8] = b".:+*#";
 
 struct Onda {
     kx: f64,
@@ -90,7 +90,6 @@ pub(crate) fn nuevo(
         (24.0, 4.6, 0.8),
         (-28.0, 3.2, 0.6),
         (8.0, 10.0, 0.9),
-        (-12.0, 5.5, 0.5),
     ];
     let olas = defs
         .iter()
@@ -101,7 +100,7 @@ pub(crate) fn nuevo(
             Onda {
                 kx: k * ang.sin(),
                 kz: k * ang.cos(),
-                amp: 0.1 * 5.0 * a,
+                amp: 0.1 * 4.6 * a,
                 w: 0.7 * k.sqrt(),
                 fase: i as f64 * 1.7,
             }
@@ -131,7 +130,7 @@ pub(crate) fn nuevo(
         semilla: ctx.semilla,
         olas,
         hy,
-        base: 0.82 * hy,
+        base: 0.72 * hy,
         cx: cols / 2.0,
         foco,
         zs,
@@ -167,19 +166,26 @@ impl Tormenta {
         a + (b - a) * fy
     }
 
-    /// Octava gruesa sola: base barata para el relieve (sombreado).
-    fn rel_ref(&self, x: f64, y: f64, t: f64) -> f64 {
-        let (u, v) = (x * 0.94 + y * 0.30, y * 0.94 - x * 0.30);
-        self.ruido(u * 0.045 + 40.0 - t * 0.010, v * 0.07 + t * 0.0015)
+    /// Octavas 1 y 2 (masas grandes y medianas), cada una con su giro de
+    /// retícula para que ningún borde siga los ejes.
+    fn masas(&self, x: f64, y: f64, t: f64) -> f64 {
+        let o1 = self.ruido(
+            (x * 0.92 + y * 0.39) * 0.038 + 40.0 - t * 0.010,
+            (y * 0.92 - x * 0.39) * 0.058 + t * 0.002,
+        );
+        let o2 = self.ruido(
+            (x * 0.64 - y * 0.77) * 0.085 + 9.1 - t * 0.022,
+            (y * 0.64 + x * 0.77) * 0.110 + 3.3 + t * 0.004,
+        );
+        0.6 * o1 + 0.3 * o2
     }
 
-    /// Densidad de nube en (x, y) en celdas, con dos octavas que derivan lento.
-    fn densidad(&self, x: f64, y: f64, t: f64) -> f64 {
-        // Retícula girada para que los bordes no sigan los ejes.
-        let (u, v) = (x * 0.94 + y * 0.30, y * 0.94 - x * 0.30);
-        let o1 = self.ruido(u * 0.045 + 40.0 - t * 0.010, v * 0.07 + t * 0.0015);
-        let o2 = self.ruido(v * 0.11 + 9.1 - t * 0.026, u * 0.13 + 3.3 + t * 0.004);
-        0.62 * o1 + 0.38 * o2
+    /// Octava fina (deshilacha los bordes).
+    fn fino(&self, x: f64, y: f64, t: f64) -> f64 {
+        0.1 * self.ruido(
+            (x * 0.98 - y * 0.17) * 0.21 + 70.0 - t * 0.040,
+            (y * 0.98 + x * 0.17) * 0.26 + 11.0,
+        )
     }
 
     /// Relámpagos activos en el instante `t` (s).
@@ -230,18 +236,32 @@ impl Tormenta {
     /// Nubes de tormenta con volumen y resplandor de los relámpagos.
     fn nubes(&self, rej: &mut Rejilla, t: f64) {
         let (cols, filas) = (rej.cols, rej.filas);
-        let alto = (self.base.ceil() as i32).min(filas);
+        let alto = ((self.base * 1.1).ceil() as i32).min(filas);
+        let amb = 0.10 * self.luces.iter().map(|l| l.amp).fold(0.0, f64::max);
         for fy in 0..alto {
             let y = fy as f64 + 0.5;
-            let arriba = 1.0 - y / self.base;
-            let borde = ((self.base - y) / (0.28 * self.base).max(1.0)).clamp(0.0, 1.0);
-            let borde = suave(borde);
+            // Más densas abajo (vientre de la nube); la base se deshilacha.
+            let bajo = (y / self.base).min(1.2);
             for fx in 0..cols {
                 let x = fx as f64 + 0.5;
-                let d = self.densidad(x, y, t);
-                let d_luz = self.rel_ref(x - 1.5, y - 1.2, t);
-                let v = (((d - 0.47) * 3.2) + 0.3 * arriba).clamp(0.0, 1.0) * borde;
-                let relieve = (self.rel_ref(x, y, t) - d_luz) * 8.0;
+                let m = self.masas(x, y, t);
+                // Descarte barato: ni con la octava fina llegaría a haber nube.
+                if self.luces.is_empty() && ((m + 0.1 - 0.45) * 3.4 + 0.4 * bajo) <= 0.0 {
+                    continue;
+                }
+                let fi = self.fino(x, y, t);
+                let ml = self.masas(x - 1.6, y - 1.3, t);
+                let d = m + fi;
+                // Borde inferior irregular: el ruido desplaza el corte.
+                let borde = suave(
+                    ((self.base - y) / (0.25 * self.base).max(1.0) + (d - 0.45) * 2.2)
+                        .clamp(0.0, 1.0),
+                );
+                let v = (((d - 0.45) * 3.4) + 0.4 * bajo).clamp(0.0, 1.0) * borde;
+                if v <= 0.0 && self.luces.is_empty() {
+                    continue;
+                }
+                let relieve = ((m - ml) * 7.0).clamp(-1.0, 1.0);
                 // Resplandor desde dentro: más fuerte donde la nube es espesa.
                 let mut glow = 0.0;
                 for l in &self.luces {
@@ -249,16 +269,11 @@ impl Tormenta {
                     glow += l.amp * (-(dx * dx + dy * dy)).exp();
                 }
                 let glow = glow.min(1.0);
-                let amb = 0.10 * self.luces.iter().map(|l| l.amp).fold(0.0, f64::max);
-                let ve = (v + 0.6 * glow * borde + 0.15 * amb).clamp(0.0, 1.0);
-                if ve < 0.1 {
+                let ve = (v + 0.5 * glow * v.sqrt() + 0.1 * amb).clamp(0.0, 1.0);
+                if ve < 0.08 {
                     continue;
                 }
-                let f = 0.08
-                    + 0.22 * v
-                    + 0.10 * relieve.clamp(-1.0, 1.0) * v
-                    + glow * (0.40 + 0.80 * v)
-                    + amb * v;
+                let f = 0.07 + 0.26 * v + 0.12 * relieve * v + glow * (0.15 + 0.85 * v) + amb * v;
                 let idx = ((ve * NUBE.len() as f64) as usize).min(NUBE.len() - 1);
                 let nivel = 1 + (f.clamp(0.0, 1.0) * (NIVELES - 1) as f64).round() as u8;
                 rej.set(fx, fy, NUBE[idx], nivel.min(NIVELES));
@@ -310,19 +325,17 @@ impl Tormenta {
         }
         let (cols, filas) = (rej.cols, rej.filas);
         let w = self.viento * 0.5;
-        let y_ini = (0.55 * self.base) as i32;
+        let y_ini = 0;
         let capas = [
-            (16.0, 9.0, 1.3, 0.8, 0x11_i64),
-            (10.0, 13.0, 1.0, 0.5, 0x22),
+            (18.0, 8.0, 2.2, 0.3, 0x11_i64),
+            (12.0, 11.0, 1.8, 0.2, 0x22),
         ];
         let luz: f64 = self.luces.iter().map(|l| l.amp).fold(0.0, f64::max);
         for fy in y_ini.max(0)..filas {
             let y = fy as f64 + 0.5;
             let cerca = if y > self.hy { 1 } else { 0 };
-            // Dentro de las nubes la lluvia solo rellena huecos.
-            let en_nube = y < self.base;
             for &(v, largo, ancho, dens, sal) in &capas {
-                let dens = dens * self.lluvia * 0.5;
+                let dens = dens * self.lluvia;
                 // Columna de la gota: constante a lo largo de su trayectoria.
                 let k = (0.5 - w * (y - v * t)).floor() as i64;
                 let q0 = (y - v * t) / largo;
@@ -339,9 +352,6 @@ impl Tormenta {
                     if h >= dens {
                         continue;
                     }
-                    if en_nube && rej.celdas[(fy * cols + fx) as usize] != VACIA {
-                        continue;
-                    }
                     let ch = if h < dens * 0.12 {
                         b','
                     } else if h < dens * 0.22 {
@@ -353,7 +363,7 @@ impl Tormenta {
                     } else {
                         b'\\'
                     };
-                    let nivel = 2 + cerca + (luz * 2.0).round() as u8 + (sal == 0x11) as u8;
+                    let nivel = 3 + cerca + (luz * 2.0).round() as u8;
                     subir(rej, fx, fy, ch, nivel.min(NIVELES));
                 }
             }
@@ -396,12 +406,11 @@ impl Generador for Tormenta {
                 let pend = (yb - ya) * 0.5;
                 let curv = ya + yb - 2.0 * y;
                 let cresta = curv > 0.4;
-                let ch = if cresta {
+                // Solo líneas horizontales, como el faro; algo más de crestas.
+                let ch = if curv > 0.9 {
                     b'^'
-                } else if pend < -0.3 {
-                    b'/'
-                } else if pend > 0.3 {
-                    b'\\'
+                } else if cresta || pend.abs() > 0.3 {
+                    b'~'
                 } else if pend.abs() < 0.1 {
                     b'_'
                 } else if pend < 0.0 {
@@ -422,7 +431,7 @@ impl Generador for Tormenta {
                     }
                     let sx = l.rx * (0.7 + 0.8 * cerca);
                     let dx = (fx as f64 + 0.5 - l.cx) / sx;
-                    f += 0.38 * l.amp * (-dx * dx).exp() * brillo * (0.45 + 0.55 * cerca);
+                    f += 0.6 * l.amp * (-dx * dx).exp() * brillo * (0.45 + 0.55 * cerca);
                 }
                 let nivel = 1 + (f.clamp(0.0, 1.0) * (NIVELES - 1) as f64).round() as u8;
                 rej.set(fx as i32, fila as i32, ch, nivel.min(NIVELES));
