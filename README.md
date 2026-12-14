@@ -105,7 +105,7 @@ Genera una secuencia de PNG en la carpeta indicada.
 
 ```sh
 cargo build --release -p lumen          # binario en target/release/lumen
-packaging/fedora/build-rpm.sh 0.2.0     # RPM en target/rpm/
+packaging/fedora/build-rpm.sh 0.2.1     # RPM en target/rpm/
 ```
 
 ## Licencia

@@ -65,6 +65,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lumen.desktop
 %{_datadir}/applications/lumen.desktop
 
 %changelog
+* Mon Dec 14 2026 Lumen <noreply@github.com> - 0.2.1-1
+- Colección de 15 escenas ASCII 3D (nudo, saturno, medusas, newton, faro y aurora nuevas)
+- MSI: los builds manuales usan la versión del proyecto y se puede reinstalar la misma versión
+
 * Sun Dec 13 2026 Lumen <noreply@github.com> - 0.2.0-1
 - Escenas ASCII 3D y de movimiento nuevas (sólidos, planeta, lava, océano, fuego, acuario) y retirada de los autómatas
 - Opción experimental solo_visible (desactivada por defecto)

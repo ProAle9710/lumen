@@ -5,7 +5,7 @@
            UpgradeCode="6F1B7C2E-3A54-4D8B-9E0A-5C2D71B8A4F3"
            Scope="perMachine" InstallerVersion="500" Compressed="yes">
 
-    <MajorUpgrade DowngradeErrorMessage="Ya hay instalada una versión más reciente de Lumen." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Ya hay instalada una versión más reciente de Lumen." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="LumenIcon.ico" SourceFile="$(sys.SOURCEFILEDIR)lumen.ico" />

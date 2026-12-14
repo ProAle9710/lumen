@@ -43,7 +43,8 @@ jobs:
             V="${GITHUB_REF_NAME#v}"
             V="${V%%-*}"
           else
-            V="0.0.$(( GITHUB_RUN_NUMBER % 65535 ))"
+            # Build manual: la versión del proyecto (nunca más baja que la instalada).
+            V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
@@ -83,7 +84,8 @@ jobs:
             V="${GITHUB_REF_NAME#v}"
             V="${V%%-*}"
           else
-            V="0.0.$(( GITHUB_RUN_NUMBER % 65535 ))"
+            # Build manual: la versión del proyecto (nunca más baja que la instalada).
+            V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           fi
           packaging/fedora/build-rpm.sh "$V"
         shell: bash
