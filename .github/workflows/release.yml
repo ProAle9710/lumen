@@ -121,7 +121,7 @@ jobs:
           PRE=""
           if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then PRE="--prerelease"; fi
           cat > notas.md <<'NOTAS'
-          Prerelease sin firmar: Windows SmartScreen avisará (Más información → Ejecutar de todas formas). Registro en %LOCALAPPDATA%\Lumen\lumen.log. Opciones en el icono de la bandeja.
+          Instalador sin firmar: Windows SmartScreen avisará (Más información → Ejecutar de todas formas). Registro en %LOCALAPPDATA%\Lumen\lumen.log. Opciones en el icono de la bandeja.
           NOTAS
           sed -i 's/^ *//' notas.md
           gh release create "$TAG" Lumen-*.msi lumen-*.rpm --title "Lumen $TAG" --notes-file notas.md --generate-notes $PRE --repo "$GITHUB_REPOSITORY"
