@@ -2,18 +2,16 @@
 //! pausarse y avisa al bucle solo cuando el resultado cambia.
 
 use crate::control::Orden;
+use crate::monitores::{monitores_tapados, RectV, VentanaV};
+use crate::plataforma;
 use lumen_core::Config;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTOPRIMARY,
-};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -33,8 +31,8 @@ pub struct Estado {
     ahorro: AtomicBool,
     foco: AtomicBool,
     maximizada: AtomicBool,
-    /// HWND de nuestra ventana (0 = aún sin crear).
-    ventana: AtomicIsize,
+    /// HWND de la ventana de cada lienzo (0 = aún sin crear).
+    ventanas: Mutex<Vec<isize>>,
     despertar: Mutex<Sender<()>>,
 }
 
@@ -47,29 +45,34 @@ impl Estado {
             ahorro: AtomicBool::new(false),
             foco: AtomicBool::new(false),
             maximizada: AtomicBool::new(false),
-            ventana: AtomicIsize::new(0),
+            ventanas: Mutex::new(Vec::new()),
             despertar: Mutex::new(tx),
         });
         est.aplicar(cfg);
         let hilo = est.clone();
         std::thread::spawn(move || {
             let mut ultimo = false;
-            let mut monitor = tamano_principal();
+            let mut mons = plataforma::monitores();
+            // Última pausa propia enviada a cada lienzo.
+            let mut ultimas: Vec<bool> = vec![false; mons.len()];
             loop {
-                // Cambio de resolución del monitor principal.
-                let ahora = tamano_principal();
-                if ahora.is_some() && ahora != monitor {
-                    monitor = ahora;
-                    if let Some((w, h)) = ahora {
-                        if !enviar(Orden::Tamano(w, h)) {
-                            return;
-                        }
+                // Monitores conectados/desconectados o con otra resolución/disposición.
+                let ahora = plataforma::monitores();
+                if !ahora.is_empty() && ahora != mons {
+                    mons = ahora.clone();
+                    // Los lienzos que conservan índice mantienen su pausa propia.
+                    ultimas.resize(mons.len(), false);
+                    if !enviar(Orden::MonitoresRects(ahora)) {
+                        return;
                     }
                 }
-                // Explorer reiniciado: el padre murió y arrastró a nuestra ventana.
-                let v = hilo.ventana.load(Relaxed);
-                // SAFETY: IsWindow acepta cualquier valor de HWND.
-                if v != 0 && unsafe { IsWindow(v as HWND) } == 0 && !enviar(Orden::VentanaPerdida) {
+                // Explorer reiniciado: el padre murió y arrastró a nuestras ventanas.
+                let perdida = hilo.ventanas.lock().is_ok_and(|v| {
+                    // SAFETY: IsWindow acepta cualquier valor de HWND.
+                    v.iter()
+                        .any(|&h| h != 0 && unsafe { IsWindow(h as HWND) } == 0)
+                });
+                if perdida && !enviar(Orden::VentanaPerdida) {
                     return;
                 }
                 let pausar = hilo.decidir();
@@ -78,6 +81,21 @@ impl Estado {
                     let o = if pausar { Orden::Pausa } else { Orden::Sigue };
                     if !enviar(o) {
                         return;
+                    }
+                }
+                let tapados =
+                    monitores_tapados(&mons, &ventanas_visibles(), hilo.maximizada.load(Relaxed));
+                for (i, (&t, u)) in tapados.iter().zip(ultimas.iter_mut()).enumerate() {
+                    if t != *u {
+                        *u = t;
+                        let o = if t {
+                            Orden::PausaEn(i)
+                        } else {
+                            Orden::SigueEn(i)
+                        };
+                        if !enviar(o) {
+                            return;
+                        }
                     }
                 }
                 if let Err(RecvTimeoutError::Disconnected) = rx.recv_timeout(Duration::from_secs(1))
@@ -109,8 +127,14 @@ impl Estado {
         self.despertar();
     }
 
-    pub fn fijar_ventana(&self, hwnd: isize) {
-        self.ventana.store(hwnd, Relaxed);
+    /// Registra el HWND de la ventana del lienzo `i` (0 = sin ventana).
+    pub fn fijar_ventana(&self, i: usize, hwnd: isize) {
+        if let Ok(mut v) = self.ventanas.lock() {
+            if v.len() <= i {
+                v.resize(i + 1, 0);
+            }
+            v[i] = hwnd;
+        }
     }
 
     fn decidir(&self) -> bool {
@@ -120,19 +144,13 @@ impl Estado {
             || self.por_ventana_activa()
     }
 
-    /// Pausa por ventanas: mira todas las ventanas visibles, no solo la que
-    /// tiene el foco (un vídeo o juego a pantalla completa sin foco también tapa
-    /// el fondo). `pausar_con_foco` sí depende, por definición, del primer plano.
+    /// Pausa global por ventanas: juego/presentación y `pausar_con_foco`, que por
+    /// definición dependen del primer plano. Las ventanas que tapan un monitor
+    /// pausan solo ese lienzo (ver `monitores_tapados`).
     fn por_ventana_activa(&self) -> bool {
-        if juego_o_presentacion() {
-            return true;
-        }
-        let propia = self.ventana.load(Relaxed);
-        if alguna_tapa(propia, self.maximizada.load(Relaxed)) {
-            return true;
-        }
         // SAFETY: sin precondiciones.
-        self.foco.load(Relaxed) && es_aplicacion(unsafe { GetForegroundWindow() }, propia)
+        juego_o_presentacion()
+            || (self.foco.load(Relaxed) && es_aplicacion(unsafe { GetForegroundWindow() }))
     }
 }
 
@@ -187,34 +205,6 @@ fn es_nuestra(h: HWND) -> bool {
     pid == unsafe { GetCurrentProcessId() }
 }
 
-fn info_monitor(m: *mut core::ffi::c_void) -> Option<RECT> {
-    // SAFETY: `cbSize` inicializado; estructura local de salida.
-    unsafe {
-        let mut mi: MONITORINFO = std::mem::zeroed();
-        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        (!m.is_null() && GetMonitorInfoW(m, &mut mi) != 0).then_some(mi.rcMonitor)
-    }
-}
-
-/// Ancho y alto del monitor principal.
-fn tamano_principal() -> Option<(u32, u32)> {
-    // SAFETY: sin precondiciones.
-    let p = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-    let r = info_monitor(p)?;
-    Some((
-        (r.right - r.left).max(1) as u32,
-        (r.bottom - r.top).max(1) as u32,
-    ))
-}
-
-fn en_monitor_principal(h: HWND) -> bool {
-    // SAFETY: sin precondiciones.
-    unsafe {
-        let p = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        !p.is_null() && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == p
-    }
-}
-
 /// Juego D3D a pantalla completa exclusiva, presentación o modo «ocupado».
 fn juego_o_presentacion() -> bool {
     let mut q: QUERY_USER_NOTIFICATION_STATE = 0;
@@ -229,8 +219,8 @@ fn juego_o_presentacion() -> bool {
 /// Ventana de aplicación que se ve: visible, sin minimizar, en el escritorio
 /// virtual actual (no «cloaked»), que no es el escritorio/barra ni nuestra, y
 /// que no es una capa transparente o de herramientas (overlays de GPU, etc.).
-fn es_aplicacion(h: HWND, propia: isize) -> bool {
-    if h.is_null() || h as isize == propia {
+fn es_aplicacion(h: HWND) -> bool {
+    if h.is_null() {
         return false;
     }
     // SAFETY: llamadas Win32 sobre un HWND que solo se consulta; salidas locales.
@@ -257,50 +247,31 @@ fn es_aplicacion(h: HWND, propia: isize) -> bool {
     !es_escritorio(h) && !es_nuestra(h)
 }
 
-struct Busqueda {
-    propia: isize,
-    maximizada: bool,
-    monitor: RECT,
-    tapa: bool,
-}
-
-unsafe extern "system" fn revisar(h: HWND, l: LPARAM) -> BOOL {
-    // SAFETY: `l` es el `&mut Busqueda` que pasa `alguna_tapa` y vive toda la enumeración.
-    let b = unsafe { &mut *(l as *mut Busqueda) };
-    if !es_aplicacion(h, b.propia) {
+unsafe extern "system" fn recoger(h: HWND, l: LPARAM) -> BOOL {
+    // SAFETY: `l` es el `&mut Vec<VentanaV>` que pasa `ventanas_visibles` y vive toda
+    // la enumeración (síncrona).
+    let v = unsafe { &mut *(l as *mut Vec<VentanaV>) };
+    if !es_aplicacion(h) {
         return 1;
     }
+    // SAFETY: RECT es un struct de enteros; cero es válido.
     let mut r: RECT = unsafe { std::mem::zeroed() };
-    // SAFETY: salida local.
-    let cubre = unsafe { GetWindowRect(h, &mut r) } != 0
-        && r.left <= b.monitor.left
-        && r.top <= b.monitor.top
-        && r.right >= b.monitor.right
-        && r.bottom >= b.monitor.bottom;
-    // SAFETY: sin precondiciones.
-    let maxim = b.maximizada && unsafe { IsZoomed(h) } != 0 && en_monitor_principal(h);
-    if cubre || maxim {
-        b.tapa = true;
-        return 0; // basta con una: parar la enumeración
+    // SAFETY: HWND solo consultado; `r` es local.
+    if unsafe { GetWindowRect(h, &mut r) } != 0 {
+        v.push(VentanaV {
+            rect: RectV::desde_bordes(r.left, r.top, r.right, r.bottom),
+            // SAFETY: sin precondiciones.
+            maximizada: unsafe { IsZoomed(h) } != 0,
+        });
     }
     1
 }
 
-/// ¿Alguna ventana (tenga o no el foco) cubre por completo el monitor principal
-/// o, con `maximizada`, está maximizada en él?
-fn alguna_tapa(propia: isize, maximizada: bool) -> bool {
-    // SAFETY: sin precondiciones.
-    let prin = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-    let Some(monitor) = info_monitor(prin) else {
-        return false;
-    };
-    let mut b = Busqueda {
-        propia,
-        maximizada,
-        monitor,
-        tapa: false,
-    };
-    // SAFETY: `b` vive hasta que EnumWindows (síncrono) termina.
-    unsafe { EnumWindows(Some(revisar), &mut b as *mut Busqueda as LPARAM) };
-    b.tapa
+/// Ventanas de aplicación visibles con su rectángulo (tengan o no el foco: un
+/// vídeo o juego a pantalla completa sin foco también tapa el fondo).
+fn ventanas_visibles() -> Vec<VentanaV> {
+    let mut v: Vec<VentanaV> = Vec::new();
+    // SAFETY: `v` vive hasta que EnumWindows (síncrono) termina.
+    unsafe { EnumWindows(Some(recoger), &mut v as *mut Vec<VentanaV> as LPARAM) };
+    v
 }

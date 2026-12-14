@@ -52,6 +52,10 @@ pub enum Orden {
     /// Windows: la ventana ya no existe (Explorer se reinició); hay que recrearla.
     #[cfg(windows)]
     VentanaPerdida,
+    /// Windows: lista completa de monitores con su rect en pantalla virtual
+    /// (principal primero); el origen puede ser negativo.
+    #[cfg(windows)]
+    MonitoresRects(Vec<crate::monitores::RectV>),
 }
 
 /// `WxH` con ambos lados en 1..=16384.

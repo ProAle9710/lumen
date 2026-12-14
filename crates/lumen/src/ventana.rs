@@ -62,6 +62,8 @@ struct Lienzo {
     /// El próximo cuadro repinta el marco actual sin avanzar la simulación.
     solo_repintar: bool,
     reuso: Reuso,
+    #[cfg(windows)]
+    enganche: Enganche,
 }
 
 struct App {
@@ -95,10 +97,27 @@ struct Windows {
     pausa_manual: bool,
     /// Hay un diálogo de carpeta abierto.
     dialogo: Arc<std::sync::atomic::AtomicBool>,
+    /// Origen (x, y) de cada monitor en pantalla virtual (puede ser negativo), por
+    /// índice de lienzo. Falta = (0, 0) (p. ej. con `--monitor` y menos monitores).
+    origenes: Vec<(i32, i32)>,
+}
+
+/// Estado de enganche al WorkerW de un lienzo.
+#[cfg(windows)]
+#[derive(Default)]
+struct Enganche {
     /// La ventana ya es hija del WorkerW (y visible).
     enganchada: bool,
     /// Reintentos de enganche pendientes (Explorer aún no está listo).
     reenganche: Option<Reenganche>,
+}
+
+/// Ventana y superficie recién creadas de un lienzo.
+struct Creada {
+    ventana: Arc<Window>,
+    superficie: Superficie,
+    #[cfg(windows)]
+    enganche: Enganche,
 }
 
 /// Plazos de reintento de enganche; nunca se duerme: el bucle despierta con `WaitUntil`.
@@ -320,15 +339,27 @@ impl App {
         };
         let tam = self.tamano_ventana(mw, mh);
         // Hija del WorkerW: se recoloca; el `Resized` resultante redimensiona el motor.
-        // TODO(windows-multimonitor): solo el lienzo 0 está enganchado al WorkerW.
         #[cfg(windows)]
-        if i == 0 && self.win.enganchada {
-            crate::plataforma::reposicionar(&self.lienzos[0].ventana, tam.width, tam.height);
+        if self.lienzos[i].enganche.enganchada {
+            let r = self.rect_lienzo(i, tam.width, tam.height);
+            crate::plataforma::reposicionar(&self.lienzos[i].ventana, &r);
         }
         // Si el sistema no lo aplica al instante, llegará un `Resized`.
         #[cfg(not(windows))]
         if let Some(real) = self.lienzos[i].ventana.request_inner_size(tam) {
             self.lienzos[i].redimensionar(real);
+        }
+    }
+
+    /// Rect del monitor `i` en pantalla virtual con tamaño `w`x`h`.
+    #[cfg(windows)]
+    fn rect_lienzo(&self, i: usize, w: u32, h: u32) -> crate::monitores::RectV {
+        let (x, y) = self.win.origenes.get(i).copied().unwrap_or((0, 0));
+        crate::monitores::RectV {
+            x,
+            y,
+            w: w.min(i32::MAX as u32) as i32,
+            h: h.min(i32::MAX as u32) as i32,
         }
     }
 
@@ -357,6 +388,20 @@ impl App {
     /// Tamaños de monitor al arrancar: los fijados por CLI/`tamano`, o los que
     /// enumera winit (el principal primero), o 1920x1080 si no hay nada.
     fn tamanos_iniciales(&mut self, el: &ActiveEventLoop) -> Vec<(u32, u32)> {
+        // Windows: manda la enumeración Win32 (principal primero, rects virtuales con
+        // origen); winit solo se usa si falla. `--monitor` fija los tamaños pero los
+        // orígenes salen igualmente de Win32.
+        #[cfg(windows)]
+        {
+            let mons = crate::plataforma::monitores();
+            self.win.origenes = mons.iter().map(|r| (r.x, r.y)).collect();
+            if let Some(v) = self.tamanos_previos.take() {
+                return v;
+            }
+            if !mons.is_empty() {
+                return mons.iter().map(|r| r.tamano()).collect();
+            }
+        }
         if let Some(v) = self.tamanos_previos.take() {
             return v;
         }
@@ -509,7 +554,7 @@ impl App {
         i: usize,
         mw: u32,
         mh: u32,
-    ) -> Result<(Arc<Window>, Superficie), String> {
+    ) -> Result<Creada, String> {
         let tam = self.tamano_ventana(mw, mh);
         let attrs = Window::default_attributes()
             .with_title(titulo_ventana(i))
@@ -529,34 +574,36 @@ impl App {
         if let Err(e) = ventana.set_cursor_hittest(false) {
             eprintln!("lumen: no se pudo desactivar la entrada de la ventana: {e}");
         }
-        // TODO(windows-multimonitor): la tarea de plataforma.rs debe enganchar aquí
-        // CADA ventana `i` al WorkerW en el origen (x, y) y tamaño de su monitor
-        // (hoy `enganchar(v, mw, mh)` solo cubre el principal en (0,0) y solo se
-        // engancha el lienzo 0; las ventanas i > 0 quedan ocultas). Esta función
-        // recibe (i, ventana, tamaño del monitor); falta añadir el origen del monitor
-        // (`MonitorHandle::position()`), que se enumera en `tamanos_iniciales`.
+        // Windows: cada ventana `i` se engancha al WorkerW sobre su monitor.
         #[cfg(windows)]
-        if i == 0 {
-            if self.cfg.escala != 1.0 && self.lienzos.is_empty() {
+        let mut enganche = Enganche::default();
+        #[cfg(windows)]
+        {
+            if i == 0 && self.cfg.escala != 1.0 && self.lienzos.is_empty() {
                 eprintln!("lumen: `escala` no está soportada en Windows; se usa 1.0");
             }
             // Detrás de los iconos del escritorio; el tamaño real llega con `Resized`.
-            self.win.enganchada = crate::plataforma::enganchar(&ventana, mw, mh);
-            self.win.reenganche = None;
-            if !self.win.enganchada {
-                eprintln!("lumen: el escritorio aún no está listo; se reintenta");
+            let rect = self.rect_lienzo(i, mw, mh);
+            enganche.enganchada = crate::plataforma::enganchar(&ventana, &rect);
+            if !enganche.enganchada {
+                eprintln!("lumen: el escritorio aún no está listo; se reintenta (monitor {i})");
                 let ahora = Instant::now();
-                self.win.reenganche = Some(Reenganche {
+                enganche.reenganche = Some(Reenganche {
                     proximo: ahora + REINTENTO,
                     limite: ahora + LIMITE_REINTENTOS,
                 });
             }
             if let Some(h) = crate::plataforma::hwnd_de(&ventana) {
-                self.win.auto.fijar_ventana(h as isize);
+                self.win.auto.fijar_ventana(i, h as isize);
             }
         }
-        let sup = crear_superficie(&ventana)?;
-        Ok((ventana, sup))
+        let superficie = crear_superficie(&ventana)?;
+        Ok(Creada {
+            ventana,
+            superficie,
+            #[cfg(windows)]
+            enganche,
+        })
     }
 
     /// Crea un lienzo nuevo (ventana + rotador). Si ya hay otro, copia su escena
@@ -567,7 +614,12 @@ impl App {
         i: usize,
         monitor: (u32, u32),
     ) -> Result<Lienzo, String> {
-        let (ventana, superficie) = self.crear_ventana(el, i, monitor.0, monitor.1)?;
+        let Creada {
+            ventana,
+            superficie,
+            #[cfg(windows)]
+            enganche,
+        } = self.crear_ventana(el, i, monitor.0, monitor.1)?;
         let real = ventana.inner_size();
         let t = self.tiempo();
         let mut rotador = Rotador::new(
@@ -591,6 +643,8 @@ impl App {
             pendiente: true,
             solo_repintar: false,
             reuso: Reuso::default(),
+            #[cfg(windows)]
+            enganche,
         })
     }
 
@@ -640,6 +694,30 @@ impl App {
         self.anadir_lienzos(el, &tamanos);
     }
 
+    /// Windows: reconfigura los monitores con sus rects en pantalla virtual. Igual
+    /// que `fijar_monitores`: los lienzos que conservan índice y tamaño no se
+    /// reinician (solo se recolocan si cambió su origen).
+    #[cfg(windows)]
+    fn fijar_monitores_rects(&mut self, el: &ActiveEventLoop, mons: Vec<crate::monitores::RectV>) {
+        let viejos = std::mem::replace(
+            &mut self.win.origenes,
+            mons.iter().map(|r| (r.x, r.y)).collect(),
+        );
+        let tamanos: Vec<(u32, u32)> = mons.iter().map(|r| r.tamano()).collect();
+        self.lienzos.truncate(tamanos.len());
+        for (i, &(w, h)) in tamanos.iter().enumerate().take(self.lienzos.len()) {
+            if self.lienzos[i].monitor != (w, h) {
+                self.fijar_tamano(i, w, h);
+            } else if viejos.get(i) != self.win.origenes.get(i)
+                && self.lienzos[i].enganche.enganchada
+            {
+                let r = self.rect_lienzo(i, w, h);
+                crate::plataforma::reposicionar(&self.lienzos[i].ventana, &r);
+            }
+        }
+        self.anadir_lienzos(el, &tamanos);
+    }
+
     /// Reanuda el lienzo `i`; si se perdió rotaciones mientras estaba parado,
     /// se alinea con otro lienzo activo con un fundido desde su último cuadro.
     fn reanudar(&mut self, i: usize, t: f64) {
@@ -661,22 +739,21 @@ impl App {
     }
 
     /// Explorer se reinició (o la ventana murió): se suelta ventana y superficie del
-    /// lienzo 0, conservando su `Rotador`, y se recrea y reengancha.
+    /// lienzo `i`, conservando su `Rotador`, y se recrea y reengancha.
     #[cfg(windows)]
-    fn recrear_ventana(&mut self, el: &ActiveEventLoop) {
-        eprintln!("lumen: la ventana se perdió (¿Explorer reiniciado?); se recrea");
-        self.win.enganchada = false;
-        self.win.reenganche = None;
-        self.win.auto.fijar_ventana(0);
-        let Some(mon) = self.lienzos.first().map(|l| l.monitor) else {
+    fn recrear_ventana(&mut self, el: &ActiveEventLoop, i: usize) {
+        eprintln!("lumen: la ventana del monitor {i} se perdió (¿Explorer reiniciado?); se recrea");
+        self.win.auto.fijar_ventana(i, 0);
+        let Some(mon) = self.lienzos.get(i).map(|l| l.monitor) else {
             return;
         };
-        match self.crear_ventana(el, 0, mon.0, mon.1) {
-            Ok((v, s)) => {
-                let real = v.inner_size();
-                let l = &mut self.lienzos[0];
-                l.ventana = v;
-                l.superficie = s;
+        match self.crear_ventana(el, i, mon.0, mon.1) {
+            Ok(c) => {
+                let real = c.ventana.inner_size();
+                let l = &mut self.lienzos[i];
+                l.ventana = c.ventana;
+                l.superficie = c.superficie;
+                l.enganche = c.enganche;
                 l.reuso.previo.clear();
                 // Misma simulación; solo se repinta el cuadro actual.
                 l.redimensionar(real);
@@ -690,41 +767,48 @@ impl App {
         }
     }
 
-    /// Reintenta el enganche si toca; devuelve el próximo instante en que despertar.
+    /// Reintenta el enganche de cada lienzo pendiente si toca; devuelve el próximo
+    /// instante en que despertar.
     #[cfg(windows)]
     fn reintentar_enganche(&mut self) -> Option<Instant> {
-        let r = self.win.reenganche?;
         let ahora = Instant::now();
-        if ahora < r.proximo {
-            return Some(r.proximo);
-        }
-        let l = self.lienzos.first_mut()?;
-        let v = l.ventana.clone();
-        let (mw, mh) = l.monitor;
-        if crate::plataforma::enganchar(&v, mw, mh) {
-            self.win.enganchada = true;
-            self.win.reenganche = None;
-            // Superficie nueva sobre la ventana ya enganchada y repintado completo.
-            match crear_superficie(&v) {
-                Ok(s) => l.superficie = s,
-                Err(e) => eprintln!("lumen: {e}"),
+        let mut despertar: Option<Instant> = None;
+        for i in 0..self.lienzos.len() {
+            let Some(r) = self.lienzos[i].enganche.reenganche else {
+                continue;
+            };
+            if ahora < r.proximo {
+                despertar = Some(despertar.map_or(r.proximo, |d| d.min(r.proximo)));
+                continue;
             }
-            l.reuso.previo.clear();
-            l.rotador.forzar_completo();
-            l.solo_repintar = true;
-            l.pendiente = true;
-            return None;
+            let (mw, mh) = self.lienzos[i].monitor;
+            let rect = self.rect_lienzo(i, mw, mh);
+            let l = &mut self.lienzos[i];
+            let v = l.ventana.clone();
+            if crate::plataforma::enganchar(&v, &rect) {
+                l.enganche.enganchada = true;
+                l.enganche.reenganche = None;
+                // Superficie nueva sobre la ventana ya enganchada y repintado completo.
+                match crear_superficie(&v) {
+                    Ok(s) => l.superficie = s,
+                    Err(e) => eprintln!("lumen: {e}"),
+                }
+                l.reuso.previo.clear();
+                l.rotador.forzar_completo();
+                l.solo_repintar = true;
+                l.pendiente = true;
+            } else if ahora >= r.limite {
+                eprintln!(
+                    "lumen: no se pudo enganchar el monitor {i} al escritorio tras 60 s; la ventana queda oculta"
+                );
+                l.enganche.reenganche = None;
+            } else {
+                let proximo = ahora + REINTENTO;
+                l.enganche.reenganche = Some(Reenganche { proximo, ..r });
+                despertar = Some(despertar.map_or(proximo, |d| d.min(proximo)));
+            }
         }
-        if ahora >= r.limite {
-            eprintln!(
-                "lumen: no se pudo enganchar al escritorio tras 60 s; la ventana queda oculta"
-            );
-            self.win.reenganche = None;
-            return None;
-        }
-        let proximo = ahora + REINTENTO;
-        self.win.reenganche = Some(Reenganche { proximo, ..r });
-        Some(proximo)
+        despertar
     }
 }
 
@@ -780,12 +864,19 @@ impl ApplicationHandler<Evento> for App {
             }
             #[cfg(windows)]
             Evento::Orden(Orden::VentanaPerdida) => {
-                if self
-                    .lienzos
-                    .first()
-                    .is_some_and(|l| !crate::plataforma::ventana_viva(&l.ventana))
-                {
-                    self.recrear_ventana(el);
+                for i in 0..self.lienzos.len() {
+                    if !crate::plataforma::ventana_viva(&self.lienzos[i].ventana) {
+                        self.recrear_ventana(el, i);
+                    }
+                }
+            }
+            #[cfg(windows)]
+            Evento::Orden(Orden::MonitoresRects(v)) => {
+                if self.lienzos.is_empty() {
+                    self.win.origenes = v.iter().map(|r| (r.x, r.y)).collect();
+                    self.tamanos_previos = Some(v.iter().map(|r| r.tamano()).collect());
+                } else {
+                    self.fijar_monitores_rects(el, v);
                 }
             }
             Evento::Orden(Orden::Tamano(w, h)) => self.tamano_orden(0, w, h),
@@ -829,8 +920,8 @@ impl ApplicationHandler<Evento> for App {
             // El padre (Explorer) murió y arrastró a la ventana.
             #[cfg(windows)]
             WindowEvent::Destroyed => {
-                if self.lienzos.first().is_some_and(|l| l.ventana.id() == id) {
-                    self.recrear_ventana(el);
+                if let Some(i) = self.lienzos.iter().position(|l| l.ventana.id() == id) {
+                    self.recrear_ventana(el, i);
                 }
             }
             WindowEvent::Resized(tam) => {
@@ -1077,8 +1168,7 @@ pub fn ejecutar(monitores: Option<Vec<(u32, u32)>>) -> Result<(), String> {
             proxy: proxy_app,
             pausa_manual: false,
             dialogo: Arc::default(),
-            enganchada: false,
-            reenganche: None,
+            origenes: Vec::new(),
         },
     };
     let res = el.run_app(&mut app);
