@@ -19,8 +19,9 @@ import * as WorkspaceThumbnail from 'resource:///org/gnome/shell/ui/workspaceThu
 
 import {leer} from './toml.js';
 import {regionVisible} from './region.js';
+import {indiceRenderer, tamanoFisico, recortarTamanos, cadenaMonitores, textoOrden,
+    ordenTamanos, pausaMonitores} from './monitores.js';
 
-const TITULO = 'lumen-renderer';
 const HANABI = 'hanabi-extension@jeffshee.github.io';
 const EXTENSION_ACTIVA = 1; // ExtensionState.ACTIVE
 const MAX_FALLOS = 5;
@@ -32,6 +33,7 @@ const MAX_REINTENTOS_SOCKET = 20;
 const ENVIO_TIMEOUT_MS = 2000;
 const VISIBLE_MS = 50;        // separación mínima entre cálculos de la región visible
 const ANIMACION_MS = 300;     // margen para que acaben las animaciones del shell
+const MAX_REVISIONES = 15;      // reintentos (1 s) de enganchar los clones a las ventanas del motor
 const MARGEN_VISIBLE = 16;    // px lógicos que se encogen las ventanas al restarlas
 
 // Proceso del motor anterior (de una instancia ya desactivada) que aún no ha terminado.
@@ -42,7 +44,8 @@ let esperaViejo = [];
 // disable()/enable() (p. ej. al bloquear la pantalla); se pierde al reiniciar el shell.
 let pausadoManual = false;
 
-const esRenderer = w => w?.title === TITULO;
+// Ventana de cualquier lienzo del motor: `lumen-renderer` (monitor 0) o `lumen-renderer-<i>`.
+const esRenderer = w => indiceRenderer(w?.title) >= 0;
 
 function expandir(ruta) {
     if (ruta === '~') return GLib.get_home_dir();
@@ -56,12 +59,13 @@ function rutaConfig() {
     return GLib.build_filenamev([GLib.get_user_config_dir(), 'lumen', 'config.toml']);
 }
 
-// Tamaño físico (px de superficie) del monitor principal: geometría lógica × escala.
-function tamanoPrincipal() {
-    const i = Main.layoutManager.primaryIndex;
-    const g = global.display.get_monitor_geometry(i);
-    const e = global.display.get_monitor_scale(i) || 1;
-    return `${Math.round(g.width * e)}x${Math.round(g.height * e)}`;
+// Tamaños físicos (px de superficie) de todos los monitores, en el orden de
+// Main.layoutManager.monitors: geometría lógica × escala.
+function tamanosMonitores() {
+    const out = [];
+    for (let i = 0; i < Main.layoutManager.monitors.length; i++)
+        out.push(tamanoFisico(global.display.get_monitor_geometry(i), global.display.get_monitor_scale(i)));
+    return recortarTamanos(out);
 }
 
 // ~/.local/bin/lumen si existe; si no, el del sistema (RPM).
@@ -91,28 +95,38 @@ function leerConfig() {
 // Motor: proceso hijo con reinicio con espera creciente + envío de órdenes.
 // ---------------------------------------------------------------------------
 class Motor {
-    constructor(binario, tamano) {
+    constructor(binario, tamanos, primario = 0) {
         this._binario = binario;
-        this._tamano = tamano;       // 'WxH' físico del monitor principal
+        this._tamanos = recortarTamanos(tamanos); // 'WxH' físico de cada monitor (índice del shell)
+        this._primario = primario;   // monitor principal del shell (solo cuenta con un motor antiguo)
+        this._legado = false;        // motor sin multimonitor: solo se atiende el monitor principal
+        this._tamanosMotor = [];     // tamaños que tiene el motor en marcha (se igualan con `tamano`/`monitores`)
+        this._reducido = false;      // arranque de prueba con un solo monitor tras un fallo inmediato
         this._proc = null;
         this._parado = false;
         this._fallos = 0;
         this._reintentoId = 0;
         this._killId = 0;
         this._gen = 0;               // generación del proceso (descarta resultados viejos)
-        this._deseado = null;        // true = pausa
-        this._enviado = null;        // último estado confirmado al motor actual
+        this._deseado = new Map();   // clave ('g', 'p<i>', 'v<i>') -> valor deseado
+        this._enviado = new Map();   // clave -> texto de la última orden confirmada al motor actual
         this._enviando = false;
-        this._socketRetryId = 0;
-        this._visDeseado = null;     // texto de `visible` deseado (null = nada que enviar)
-        this._visEnviado = null;     // último confirmado al motor actual
-        this._visEnviando = false;
-        this._visRetryId = 0;
-        this._visEpoca = 0;          // sube al relanzar el motor o cambiar `tamano`: invalida confirmaciones en vuelo
-        this._visCb = null;          // se llama cuando el motor confirma la región deseada
-        this._tamanoEnVuelo = false; // `tamano` reinicia la región del motor: esperar antes de reenviarla
+        this._retryId = 0;
+        this._visDesistido = false;  // el motor no conoce `visible`
+        this._visCbs = new Map();    // monitor -> callback al confirmarse su región deseada
         this._activas = new Set();   // órdenes en vuelo ({cancel, timeoutId}): cada una con el suyo
         this._espera = null;         // callback registrado esperando al motor viejo
+    }
+
+    /** Monitores (índices del shell) que tienen lienzo en el motor. */
+    get lienzos() {
+        return this._legado ? [this._primario] : this._tamanos.map((_t, i) => i);
+    }
+
+    /** Índice de monitor del motor para el monitor `i` del shell, o -1 si no tiene lienzo. */
+    indiceMotor(i) {
+        if (this._legado) return i === this._primario ? 0 : -1;
+        return i >= 0 && i < this._tamanos.length ? i : -1;
     }
 
     iniciar() {
@@ -131,7 +145,20 @@ class Motor {
         this.detener();
         this._binario = binario;
         this._fallos = 0;
+        this._legado = false; // el binario nuevo puede ya soportar varios monitores
+        this._reducido = false;
         this.iniciar();
+    }
+
+    // Tamaños que se piden al motor: todos, o solo el del monitor principal (motor antiguo).
+    _efectivos() {
+        if (this._legado) return [this._tamanos[this._primario] ?? this._tamanos[0]];
+        return this._tamanos;
+    }
+
+    _ctx() {
+        return {total: this._tamanos.length, legado: this._legado, primario: this._primario,
+            visDesistido: this._visDesistido};
     }
 
     _lanzar() {
@@ -139,8 +166,12 @@ class Motor {
         if (this._parado) return;
         const t0 = GLib.get_monotonic_time();
         let proc;
+        // Tras un fallo inmediato con varios monitores se prueba con uno solo (un binario antiguo
+        // no entiende la lista); la lista completa se pide luego con `monitores`.
+        const efectivos = this._efectivos();
+        const lanzados = this._reducido ? [efectivos[0]] : efectivos;
         try {
-            proc = Gio.Subprocess.new([this._binario, '--monitor', this._tamano], Gio.SubprocessFlags.NONE);
+            proc = Gio.Subprocess.new([this._binario, '--monitor', cadenaMonitores(lanzados)], Gio.SubprocessFlags.NONE);
         } catch (e) {
             console.error(`Lumen: no se pudo lanzar ${this._binario}: ${e.message}`);
             this._tras_salida(0);
@@ -148,11 +179,9 @@ class Motor {
         }
         this._proc = proc;
         this._gen++;
-        this._enviado = null;
-        this._visEnviado = null; // un motor nuevo arranca con `visible todo`
-        this._visEpoca++;
-        if (this._socketRetryId) { GLib.source_remove(this._socketRetryId); this._socketRetryId = 0; }
-        if (this._visRetryId) { GLib.source_remove(this._visRetryId); this._visRetryId = 0; }
+        this._tamanosMotor = [...lanzados];
+        this._enviado.clear(); // un motor nuevo arranca sin pausas y con `visible todo`
+        if (this._retryId) { GLib.source_remove(this._retryId); this._retryId = 0; }
         proc.wait_async(null, (p, res) => {
             try { p.wait_finish(res); } catch (_e) { /* ignorar */ }
             if (this._proc === p) this._proc = null;
@@ -167,11 +196,15 @@ class Motor {
             this._tras_salida((GLib.get_monotonic_time() - t0) / 1e6);
         });
         // Reenviar el estado actual al motor recién arrancado.
-        this._intentarEnviar(0);
-        this._intentarVisible(0);
+        this._bombear(0);
     }
 
     _tras_salida(duracionS) {
+        // Salida inmediata con varios monitores a la primera: quizá el binario no admite la lista.
+        if (!this._reducido && !this._legado && this._fallos === 0 && duracionS < 3 && this._efectivos().length > 1) {
+            console.warn('Lumen: el motor salió nada más arrancar con varios monitores; pruebo con uno');
+            this._reducido = true;
+        }
         if (duracionS >= VIDA_MINIMA_S) this._fallos = 0;
         this._fallos++;
         if (this._fallos >= MAX_FALLOS) {
@@ -186,87 +219,130 @@ class Motor {
         });
     }
 
-    /** Informa al motor del tamaño físico del monitor principal (`tamano WxH`). */
-    fijarTamano(tamano) {
-        if (tamano === this._tamano) return;
-        this._tamano = tamano; // un relanzamiento ya usa el valor nuevo con --monitor
-        if (this._proc) {
-            this._visEnviado = null; // el motor vuelve a `visible todo` al cambiar de tamaño
-            this._visEpoca++;
-            this._tamanoEnVuelo = true;
-            this._orden(`tamano ${tamano}`, ok => {
-                this._tamanoEnVuelo = false;
-                if (this._parado) return;
-                if (!ok) console.warn('Lumen: no se pudo enviar el tamaño del monitor');
-                this._visEnviado = null;
-                this._intentarVisible(0);
-            });
-        }
+    /**
+     * Informa al motor de los tamaños físicos de todos los monitores (`monitores ...`; `tamano`
+     * si sigue habiendo uno solo). `primario`: monitor principal del shell (solo para motores antiguos).
+     */
+    fijarTamanos(tamanos, primario = this._primario) {
+        const nuevos = recortarTamanos(tamanos);
+        if (nuevos.join(',') === this._tamanos.join(',') && primario === this._primario) return;
+        this._tamanos = nuevos; // un relanzamiento ya usa el valor nuevo con --monitor
+        this._primario = primario;
+        this._bombear(0);
     }
 
-    /** Fija el estado deseado; solo se envía si cambia. */
+    /** Pausa global (manual, ahorro, bloqueo...); solo se envía si cambia. */
     fijarPausa(pausa) {
-        this._deseado = pausa;
-        if (this._enviado === pausa) return;
-        this._intentarEnviar(0);
+        this._deseado.set('g', pausa);
+        this._bombear(0);
+    }
+
+    /** Pausa propia del monitor `i` (pantalla completa, ventanas que lo tapan...). */
+    fijarPausaMonitor(i, pausa) {
+        if (this._deseado.get(`p${i}`) === pausa) return;
+        this._deseado.set(`p${i}`, pausa);
+        this._bombear(0);
     }
 
     /**
-     * Fija la región visible deseada (`todo`, `nada` o `x,y,w,h;...`); solo se envía si cambia.
-     * `alConfirmar` se llama cuando el motor ya tiene esa región (o cuando se sustituya la petición).
+     * Fija la región visible deseada del monitor `i` (`todo`, `nada` o `x,y,w,h;...`); solo se envía
+     * si cambia. `alConfirmar` se llama cuando el motor ya tiene esa región (o cuando se sustituya la petición).
      */
-    fijarVisible(texto, alConfirmar = null) {
-        this._visDeseado = texto;
-        if (alConfirmar) this._visCb = alConfirmar; // sin callback no se borra uno pendiente
-        if (this._visEnviado === texto) {
-            this._avisarVisible();
+    fijarVisible(i, texto, alConfirmar = null) {
+        this._deseado.set(`v${i}`, texto);
+        if (alConfirmar) this._visCbs.set(i, alConfirmar); // sin callback no se borra uno pendiente
+        const orden = textoOrden(`v${i}`, this._deseado, this._ctx());
+        if (orden !== null && this._enviado.get(`v${i}`) === orden) {
+            this._avisarVisible(i);
             return;
         }
-        this._intentarVisible(0);
+        this._bombear(0);
     }
 
-    olvidarAvisoVisible() { this._visCb = null; }
+    olvidarAvisoVisible() { this._visCbs.clear(); }
 
-    _avisarVisible() {
-        const cb = this._visCb;
-        this._visCb = null;
+    _avisarVisible(i) {
+        const cb = this._visCbs.get(i);
+        this._visCbs.delete(i);
         cb?.();
     }
 
-    _intentarVisible(n) {
-        if (this._visDesistido || this._visEnviando || this._tamanoEnVuelo || !this._proc || this._visDeseado === null) return;
-        const texto = this._visDeseado;
-        if (this._visEnviado === texto) return;
-        if (this._visRetryId) { GLib.source_remove(this._visRetryId); this._visRetryId = 0; }
-        const epoca = this._visEpoca;
-        this._visEnviando = true;
-        this._orden(`visible ${texto}`, (ok, desconocida) => {
-            this._visEnviando = false;
+    // Orden pendiente: primero igualar tamaños, luego la primera clave cuyo texto no esté confirmado.
+    _siguiente() {
+        const efectivos = this._efectivos();
+        if (efectivos.join(',') !== this._tamanosMotor.join(','))
+            return {clave: 'T', texto: ordenTamanos(this._tamanosMotor, efectivos)};
+        const ctx = this._ctx();
+        // Las pausas antes que las regiones.
+        const claves = [...this._deseado.keys()].sort((a, b) => (a[0] === 'v') - (b[0] === 'v'));
+        for (const clave of claves) {
+            const texto = textoOrden(clave, this._deseado, ctx);
+            if (texto !== null && this._enviado.get(clave) !== texto) return {clave, texto};
+        }
+        return null;
+    }
+
+    // Envía de una en una las órdenes pendientes; reintenta con espera creciente si el socket falla.
+    _bombear(n) {
+        if (this._enviando || !this._proc || this._parado) return;
+        const sig = this._siguiente();
+        if (!sig) return;
+        const {clave, texto} = sig;
+        if (this._retryId) { GLib.source_remove(this._retryId); this._retryId = 0; }
+        const gen = this._gen;
+        const efectivos = this._efectivos();
+        this._enviando = true;
+        this._orden(texto, (ok, desconocida) => {
+            this._enviando = false;
             if (this._parado) return;
+            if (gen !== this._gen) { this._bombear(0); return; } // el motor se reinició: reenviar
             if (desconocida) {
-                if (!this._visDesistido) console.warn('Lumen: el motor no conoce la orden "visible" (versión antigua); desisto');
-                this._visDesistido = true;
-                return;
-            }
-            if (epoca !== this._visEpoca) {
-                this._intentarVisible(0); // el motor se reinició o cambió de tamaño: reenviar
+                this._alDesconocida(clave, texto);
+                this._bombear(0);
                 return;
             }
             if (ok) {
-                this._visEnviado = texto;
-                if (this._visDeseado === texto) this._avisarVisible();
-                this._intentarVisible(0); // por si cambió mientras tanto
-            } else {
-                if (this._visRetryId) GLib.source_remove(this._visRetryId);
-                const espera = Math.min(8000, REINTENTO_SOCKET_MS * 2 ** Math.min(n, 4));
-                this._visRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, espera, () => {
-                    this._visRetryId = 0;
-                    if (this._parado) return GLib.SOURCE_REMOVE;
-                    this._intentarVisible(Math.min(n + 1, MAX_REINTENTOS_SOCKET + 1));
-                    return GLib.SOURCE_REMOVE;
-                });
+                if (clave === 'T') {
+                    this._tamanosMotor = [...efectivos];
+                    // Los lienzos redimensionados o nuevos pierden la región (y pausa propia): reenviar.
+                    for (const k of [...this._enviado.keys()]) if (k[0] !== 'g') this._enviado.delete(k);
+                } else {
+                    this._enviado.set(clave, texto);
+                    if (clave[0] === 'v' && textoOrden(clave, this._deseado, this._ctx()) === texto)
+                        this._avisarVisible(Number(clave.slice(1)));
+                }
+                this._bombear(0); // por si cambió algo mientras tanto
+                return;
             }
+            if (n === MAX_REINTENTOS_SOCKET)
+                console.warn('Lumen: el socket de control no responde; sigo reintentando mientras el motor viva');
+            // Espera creciente 0,5 s .. 8 s mientras el proceso siga vivo.
+            const espera = Math.min(8000, REINTENTO_SOCKET_MS * 2 ** Math.min(n, 4));
+            this._retryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, espera, () => {
+                this._retryId = 0;
+                this._bombear(Math.min(n + 1, MAX_REINTENTOS_SOCKET + 1));
+                return GLib.SOURCE_REMOVE;
+            });
         });
+    }
+
+    // El motor respondió `orden desconocida`: es una versión antigua. Siempre cambia el estado
+    // para no repetir la misma orden en bucle.
+    _alDesconocida(clave, texto) {
+        if (clave === 'T' || /^((pausa|sigue) \d+$|visible \d+ )/.test(texto)) {
+            if (!this._legado) console.warn('Lumen: el motor no admite varios monitores (versión antigua); solo uso el monitor principal');
+            this._legado = true;
+            this._reducido = false;
+            this.alLegado?.(); // la extensión rehace los fondos (solo el principal lleva clon)
+            this._tamanosMotor = [this._tamanosMotor[0]]; // lo que lanzó (o el único lienzo que tiene)
+            return;
+        }
+        if (clave[0] === 'v') {
+            if (!this._visDesistido) console.warn('Lumen: el motor no conoce la orden "visible" (versión antigua); desisto');
+            this._visDesistido = true;
+            return;
+        }
+        this._enviado.set(clave, texto);
     }
 
     /** Orden puntual `siguiente`: no toca el estado de pausa ni cancela otras órdenes en vuelo. */
@@ -274,36 +350,6 @@ class Motor {
         if (!this._proc) return;
         this._orden('siguiente', ok => {
             if (!ok) console.warn('Lumen: no se pudo enviar la orden "siguiente"');
-        });
-    }
-
-    _intentarEnviar(n) {
-        if (this._enviando || !this._proc || this._deseado === null) return;
-        const pausa = this._deseado;
-        if (this._enviado === pausa) return;
-        const gen = this._gen;
-        this._enviando = true;
-        this._orden(pausa ? 'pausa' : 'sigue', ok => {
-            this._enviando = false;
-            if (this._parado) return;
-            if (gen !== this._gen) {
-                this._intentarEnviar(0); // el motor se reinició: reenviar el estado actual
-                return;
-            }
-            if (ok) {
-                this._enviado = pausa;
-                this._intentarEnviar(0); // por si cambió mientras tanto
-            } else {
-                if (n === MAX_REINTENTOS_SOCKET)
-                    console.warn('Lumen: el socket de control no responde; sigo reintentando mientras el motor viva');
-                // Espera creciente 0,5 s .. 8 s mientras el proceso siga vivo.
-                const espera = Math.min(8000, REINTENTO_SOCKET_MS * 2 ** Math.min(n, 4));
-                this._socketRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, espera, () => {
-                    this._socketRetryId = 0;
-                    this._intentarEnviar(Math.min(n + 1, MAX_REINTENTOS_SOCKET + 1));
-                    return GLib.SOURCE_REMOVE;
-                });
-            }
         });
     }
 
@@ -363,8 +409,7 @@ class Motor {
     detener() {
         this._parado = true;
         if (this._reintentoId) { GLib.source_remove(this._reintentoId); this._reintentoId = 0; }
-        if (this._socketRetryId) { GLib.source_remove(this._socketRetryId); this._socketRetryId = 0; }
-        if (this._visRetryId) { GLib.source_remove(this._visRetryId); this._visRetryId = 0; }
+        if (this._retryId) { GLib.source_remove(this._retryId); this._retryId = 0; }
         for (const a of [...this._activas]) {
             if (a.timeoutId) { GLib.source_remove(a.timeoutId); a.timeoutId = 0; }
             a.cancel.cancel();
@@ -390,9 +435,12 @@ class Motor {
 // Capa de fondo de un monitor: Clutter.Clone de la ventana del motor.
 // ---------------------------------------------------------------------------
 class CapaMonitor {
-    constructor(backgroundActor, ventanaActores) {
+    // `indiceMotor()`: índice de lienzo del motor de este monitor (cambia si el motor pasa a modo
+    // antiguo), -1 si no tiene lienzo.
+    constructor(backgroundActor, ventanaActores, indiceMotor) {
         this._bg = backgroundActor;
         this._ventanaActores = ventanaActores;
+        this._indiceMotor = indiceMotor;
         this._clone = null;
         this._source = null;
         this._sourceDestroyId = 0;
@@ -411,10 +459,17 @@ class CapaMonitor {
         this.intentar();
     }
 
-    /** Crea el clon si ya existe la ventana del motor. */
+    /** true si le falta el clon pero este monitor tiene lienzo (la ventana del motor aún no ha aparecido). */
+    pendiente() {
+        return !this._clone && !!this._raiz && this._indiceMotor() >= 0;
+    }
+
+    /** Crea el clon si ya existe la ventana del motor de este monitor. */
     intentar() {
         if (this._clone || !this._raiz) return;
-        const actor = this._ventanaActores().find(a => esRenderer(a.meta_window));
+        const indice = this._indiceMotor();
+        if (indice < 0) return;
+        const actor = this._ventanaActores().find(a => indiceRenderer(a.meta_window?.title) === indice);
         if (!actor) return;
         // FILL: el clon se estira al tamaño del monitor aunque la ventana sea menor (escala < 1).
         this._clone = new Clutter.Clone({
@@ -542,51 +597,58 @@ class Pausa {
         });
     }
 
+    // Pausa global: manual, pantalla bloqueada o ahorro de energía (afecta a todos los monitores).
     _debePausar() {
         // Pausa manual del usuario: prevalece sobre todo lo demás.
         if (pausadoManual) return true;
         // Pantalla bloqueada: el fondo no se ve.
         if (Main.sessionMode.currentMode === 'unlock-dialog') return true;
         // Plan de energía «ahorro»: no gastar batería en el fondo.
-        if (this._config.pausarAhorro && this._perfil === 'power-saver') return true;
+        return this._config.pausarAhorro && this._perfil === 'power-saver';
+    }
+
+    // Pausa propia de cada monitor (índices de Main.layoutManager.monitors).
+    _pausasMonitores() {
+        const n = Main.layoutManager.monitors.length;
         // Vista general y cajón de apps: el fondo se ve, nunca se pausa.
-        if (Main.overview.visible) return false;
-        // Opción solo_visible: las ventanas tapan todo el fondo (el motor ya recibe `visible nada`).
-        if (this.visibilidad?.tapado) return true;
-        // Algo a pantalla completa en el monitor principal (juegos incluidos, aunque su
-        // ventana no sea «normal» o no salga en la barra): el fondo no se ve.
-        // No depende del foco: Mutter cuenta cualquier ventana visible a pantalla completa.
-        const primario = Main.layoutManager.primaryIndex;
-        if (global.display.get_monitor_in_fullscreen(primario)) return true;
-        // Mutter lo descarta si hay una maximizada encima; el fondo sigue tapado igual.
-        for (const w of global.workspace_manager.get_active_workspace().list_windows()) {
-            if (w.fullscreen && !w.minimized && !esRenderer(w) && w.get_monitor() === primario &&
-                w.showing_on_its_workspace())
-                return true;
+        if (Main.overview.visible) return new Array(n).fill(false);
+        const ws = global.workspace_manager.get_active_workspace();
+        const ventanas = [];
+        for (const w of ws.list_windows()) {
+            if (esRenderer(w) || w.minimized || !w.showing_on_its_workspace()) continue;
+            const normal = !w.skip_taskbar && TIPOS_NORMALES.includes(w.get_window_type());
+            // Pantalla completa (juegos incluidos, aunque la ventana no sea «normal»): tapa el fondo.
+            // Maximizada o que cubre el monitor: solo ventanas normales.
+            ventanas.push({
+                monitor: w.get_monitor(),
+                fullscreen: !!w.fullscreen,
+                tapa: normal && (w.is_maximized() || w.fullscreen || cubreMonitor(w)),
+            });
         }
+        // Mutter descarta una pantalla completa si hay una maximizada encima; el fondo sigue tapado igual.
+        const fullscreenMon = [];
+        for (let i = 0; i < n; i++) fullscreenMon.push(!!global.display.get_monitor_in_fullscreen(i));
+        let foco = null;
         if (this._config.pausarConFoco) {
             const f = global.display.focus_window;
             if (f && !esRenderer(f) && f.appears_focused && !f.minimized && !f.skip_taskbar &&
                 TIPOS_NORMALES.includes(f.get_window_type()))
-                return true;
+                foco = {monitor: f.get_monitor()};
         }
-        if (this._config.pausarMaximizada) {
-            const ws = global.workspace_manager.get_active_workspace();
-            for (const w of ws.list_windows()) {
-                if (esRenderer(w) || w.minimized || w.skip_taskbar || w.get_monitor() !== primario ||
-                    !TIPOS_NORMALES.includes(w.get_window_type()) || !w.showing_on_its_workspace())
-                    continue;
-                if (w.is_maximized() || w.fullscreen || cubreMonitor(w)) return true;
-            }
-        }
-        return false;
+        const tapado = [];
+        for (let i = 0; i < n; i++) tapado.push(!!this.visibilidad?.tapadoEn(i));
+        return pausaMonitores(n, {ventanas, foco, tapado, fullscreenMon,
+            pausarConFoco: this._config.pausarConFoco, pausarMaximizada: this._config.pausarMaximizada});
     }
 
     _recalcular() {
-        const p = this._debePausar();
-        if (p === this._ultimo) return;
-        this._ultimo = p;
-        this._motor.fijarPausa(p);
+        const g = this._debePausar();
+        const mon = this._pausasMonitores();
+        const clave = `${g}|${mon.join(',')}`;
+        if (clave === this._ultimo) return;
+        this._ultimo = clave;
+        this._motor.fijarPausa(g);
+        mon.forEach((p, i) => this._motor.fijarPausaMonitor(i, p));
     }
 
     recalcular() {
@@ -618,11 +680,12 @@ class Pausa {
 }
 
 // ---------------------------------------------------------------------------
-// Región visible del fondo: resta las ventanas opacas del monitor principal y se la manda
-// al motor (`visible ...`). Solo escucha señales mientras la opción `solo_visible` esté activa.
+// Región visible del fondo: resta las ventanas opacas de cada monitor y se la manda
+// al motor (`visible <i> ...`). Solo escucha señales mientras la opción `solo_visible` esté activa.
 // ---------------------------------------------------------------------------
 class Visibilidad {
     constructor(config, motor, todosActores, alCambiarTapado) {
+        // Estado por monitor (índice del shell): última orden enviada, `tapado` y tope de su retención.
         this._config = config;
         this._motor = motor;
         this._todosActores = todosActores;
@@ -636,12 +699,22 @@ class Visibilidad {
         this._difId = 0;              // recálculo diferido tras animaciones
         this._animando = false;       // animación del shell en curso (espacio, maximizar...): región = todo
         this._grab = false;           // arrastre/redimensión interactivo en curso: región = todo
-        this._retId = 0;              // tope de la retención de `tapado` al destapar
-        this._ultimo = null;          // última orden enviada (para no repetir)
-        // true si no queda nada visible (fuera de la vista general). Al destapar se mantiene
-        // hasta que el motor confirma la nueva región, para no reanudar pintando la vieja.
-        this.tapado = false;
+        // Por monitor: {ultimo: última orden enviada (para no repetir), tapado: true si no queda nada
+        // visible (fuera de la vista general; al destapar se mantiene hasta que el motor confirma la
+        // nueva región, para no reanudar pintando la vieja), retId: tope de esa retención}.
+        this._mon = new Map();
         this.actualizarConfig();
+    }
+
+    _est(i) {
+        let e = this._mon.get(i);
+        if (!e) { e = {ultimo: null, tapado: false, retId: 0}; this._mon.set(i, e); }
+        return e;
+    }
+
+    /** true si en el monitor `i` no queda nada visible del fondo. */
+    tapadoEn(i) {
+        return this._mon.get(i)?.tapado ?? false;
     }
 
     /** Aplica `config.soloVisible`: conecta o desconecta todo. */
@@ -651,9 +724,11 @@ class Visibilidad {
             this._activar();
         } else {
             this._desactivar();
-            this._ultimo = 'todo';
-            this._soltarTapado();
-            this._motor.fijarVisible('todo');
+            for (const i of [...this._mon.keys()]) {
+                this._est(i).ultimo = 'todo';
+                this._soltarTapado(i);
+                this._motor.fijarVisible(i, 'todo');
+            }
         }
     }
 
@@ -722,8 +797,11 @@ class Visibilidad {
             for (const id of ids) { try { w.disconnect(id); } catch (_e) { /* destruida */ } }
         }
         this._ventanas.clear();
-        for (const k of ['_timerId', '_difId', '_retId']) {
+        for (const k of ['_timerId', '_difId']) {
             if (this[k]) { GLib.source_remove(this[k]); this[k] = 0; }
+        }
+        for (const e of this._mon.values()) {
+            if (e.retId) { GLib.source_remove(e.retId); e.retId = 0; }
         }
         this._pendiente = false;
         this._animando = false;
@@ -772,63 +850,77 @@ class Visibilidad {
         });
     }
 
-    _fijarTapado(v) {
-        if (v === this.tapado) return;
-        this.tapado = v;
+    _fijarTapado(i, v) {
+        const e = this._est(i);
+        if (v === e.tapado) return;
+        e.tapado = v;
         this._alCambiarTapado?.();
     }
 
-    _soltarTapado() {
-        if (this._retId) { GLib.source_remove(this._retId); this._retId = 0; }
-        this._fijarTapado(false);
+    _soltarTapado(i) {
+        const e = this._est(i);
+        if (e.retId) { GLib.source_remove(e.retId); e.retId = 0; }
+        this._fijarTapado(i, false);
     }
 
     _calcular() {
         if (!this._activa) return;
         this._tCalculo = GLib.get_monotonic_time() / 1000;
         this._pendiente = false;
-        let orden;
-        try {
-            orden = this._orden();
-        } catch (e) {
-            console.warn(`Lumen: no se pudo calcular la región visible: ${e.message}`);
-            orden = 'todo';
+        const n = Main.layoutManager.monitors.length;
+        // Monitores que ya no existen: soltar su estado (y la retención de su pausa).
+        for (const i of [...this._mon.keys()]) {
+            if (i < n) continue;
+            this._soltarTapado(i);
+            this._mon.delete(i);
         }
-        if (orden === null) return; // el motor aún no tiene ventana: no enviar
-        const tapado = orden === 'nada' && !Main.overview.visible;
-        if (tapado) {
-            // Primero la pausa, luego la orden.
-            if (this._retId) { GLib.source_remove(this._retId); this._retId = 0; }
-            this._fijarTapado(true);
-        }
-        if (orden !== this._ultimo) {
-            this._ultimo = orden;
-            if (!tapado && this.tapado) {
-                // Destapar: seguir pausado hasta que el motor confirme la región nueva (tope 300 ms).
-                if (this._retId) GLib.source_remove(this._retId);
-                this._retId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
-                    this._retId = 0;
-                    this._fijarTapado(false);
-                    return GLib.SOURCE_REMOVE;
-                });
-                // Un aviso viejo no debe soltar un `tapado` posterior: solo vale si sigue siendo la última orden.
-                this._motor.fijarVisible(orden, () => { if (this._ultimo === orden) this._soltarTapado(); });
-            } else {
-                this._motor.fijarVisible(orden);
-            }
-        }
+        for (let i = 0; i < n; i++) this._calcularMonitor(i);
         // Throttle: si llegaron eventos durante el cálculo no hace falta nada; el siguiente
         // _solicitar se difiere solo.
     }
 
-    // Texto de la orden, o null si todavía no hay ventana del motor.
-    _orden() {
-        if (!this._todosActores().some(a => esRenderer(a.meta_window))) return null;
+    _calcularMonitor(i) {
+        let orden;
+        try {
+            orden = this._orden(i);
+        } catch (e) {
+            console.warn(`Lumen: no se pudo calcular la región visible del monitor ${i}: ${e.message}`);
+            orden = 'todo';
+        }
+        if (orden === null) return; // el motor aún no tiene ventana de este monitor: no enviar
+        const est = this._est(i);
+        const tapado = orden === 'nada' && !Main.overview.visible;
+        if (tapado) {
+            // Primero la pausa, luego la orden.
+            if (est.retId) { GLib.source_remove(est.retId); est.retId = 0; }
+            this._fijarTapado(i, true);
+        }
+        if (orden !== est.ultimo) {
+            est.ultimo = orden;
+            if (!tapado && est.tapado) {
+                // Destapar: seguir pausado hasta que el motor confirme la región nueva (tope 300 ms).
+                if (est.retId) GLib.source_remove(est.retId);
+                est.retId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+                    est.retId = 0;
+                    this._fijarTapado(i, false);
+                    return GLib.SOURCE_REMOVE;
+                });
+                // Un aviso viejo no debe soltar un `tapado` posterior: solo vale si sigue siendo la última orden.
+                this._motor.fijarVisible(i, orden, () => { if (est.ultimo === orden) this._soltarTapado(i); });
+            } else {
+                this._motor.fijarVisible(i, orden);
+            }
+        }
+    }
+
+    // Texto de la orden del monitor `i`, o null si todavía no hay ventana del motor para él.
+    _orden(i) {
+        const e = this._motor.indiceMotor(i);
+        if (e < 0 || !this._todosActores().some(a => indiceRenderer(a.meta_window?.title) === e)) return null;
         if (Main.overview.visible || Main.sessionMode.currentMode === 'unlock-dialog' || this._animando || this._grab)
             return 'todo';
-        const primario = Main.layoutManager.primaryIndex;
-        const mon = global.display.get_monitor_geometry(primario);
-        const escala = global.display.get_monitor_scale(primario) || 1;
+        const mon = global.display.get_monitor_geometry(i);
+        const escala = global.display.get_monitor_scale(i) || 1;
         const marcos = [];
         for (const w of global.workspace_manager.get_active_workspace().list_windows()) {
             if (esRenderer(w) || w.minimized || w.is_override_redirect() || !w.showing_on_its_workspace())
@@ -846,6 +938,7 @@ class Visibilidad {
             if (op < 255) continue;
             marcos.push(w.get_frame_rect());
         }
+        // regionVisible ignora los marcos que no tocan este monitor.
         return regionVisible(mon, escala, marcos, MARGEN_VISIBLE, this._panelOpaco(mon));
     }
 
@@ -877,7 +970,7 @@ class Visibilidad {
         this._alCambiarTapado = null;
         this._todosActores = null;
         this._config = null;
-        this.tapado = false;
+        this._mon.clear();
     }
 }
 
@@ -955,17 +1048,20 @@ export default class LumenExtension extends Extension {
         for (const a of this._todosActores()) this._gestionar(a.meta_window);
         this._asegurarMinimizada('enable');
 
-        this._motor = new Motor(this._config.binario, tamanoPrincipal());
+        this._motor = new Motor(this._config.binario, tamanosMonitores(), Main.layoutManager.primaryIndex);
         this._pausa = new Pausa(this._config, this._motor);
         this._vis = new Visibilidad(this._config, this._motor, this._todosActores, () => this._pausa?.recalcular());
         this._pausa.visibilidad = this._vis;
+        this._motor.alLegado = () => this._recargarFondos();
         this._indicador = new LumenIndicador(this, {
             manual: pausado => this._pausa?.fijarManual(pausado),
             siguiente: () => this._motor?.siguienteEscena(),
         });
         Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicador);
         this._monitoresId = Main.layoutManager.connect('monitors-changed', () => {
-            this._motor?.fijarTamano(tamanoPrincipal()); // el clon sigue en FILL
+            // Los fondos se rehacen solos (un clon por monitor, en FILL); el motor ajusta sus lienzos.
+            this._motor?.fijarTamanos(tamanosMonitores(), Main.layoutManager.primaryIndex);
+            this._programarRevision('monitors-changed');
         });
 
         if (Main.layoutManager._startingUp) {
@@ -1107,9 +1203,10 @@ export default class LumenExtension extends Extension {
         });
     }
 
-    // Una capa por monitor; hoy solo el principal. Para más monitores basta cambiar este predicado.
+    // Una capa por monitor que tenga lienzo en el motor (todos, salvo con un motor antiguo: solo el principal).
     _monitorActivo(indice) {
-        return indice === Main.layoutManager.primaryIndex;
+        if (this._motor) return this._motor.indiceMotor(indice) >= 0;
+        return indice >= 0 && indice < Main.layoutManager.monitors.length;
     }
 
     // --- ventana del motor ---
@@ -1123,7 +1220,7 @@ export default class LumenExtension extends Extension {
         if (esRenderer(w)) for (const c of this._capas) c.intentar();
     }
 
-    // Red de seguridad: si alguna ventana del motor no está minimizada (p. ej. tras iniciar
+    // Red de seguridad: si alguna ventana del motor (una por monitor) no está minimizada (p. ej. tras iniciar
     // sesión), la minimiza y deja constancia en el log.
     _asegurarMinimizada(momento) {
         try {
@@ -1143,10 +1240,16 @@ export default class LumenExtension extends Extension {
         }
     }
 
-    _programarRevision(momento) {
-        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2000, () => {
+    _programarRevision(momento, intento = 0, retardoMs = 2000) {
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, retardoMs, () => {
             this._seguridadIds?.delete(id);
-            if (this._activa) this._asegurarMinimizada(momento);
+            if (this._activa) {
+                this._asegurarMinimizada(momento);
+                // Ventanas que aún no han aparecido (monitor recién conectado, carrera con 'map'):
+                // reintentar cada segundo, con tope.
+                if (intento < MAX_REVISIONES && [...(this._capas ?? [])].some(c => c.pendiente()))
+                    this._programarRevision(momento, intento + 1, 1000);
+            }
             return GLib.SOURCE_REMOVE;
         });
         this._seguridadIds.add(id);
@@ -1180,7 +1283,7 @@ export default class LumenExtension extends Extension {
                 const actor = orig.call(this);
                 const lock = this._container?.style_class?.includes('screen-shield-background') ?? false;
                 if (!lock && self._monitorActivo(actor.monitor)) {
-                    const capa = new CapaMonitor(actor, self._todosActores);
+                    const capa = new CapaMonitor(actor, self._todosActores, () => self._motor?.indiceMotor(actor.monitor) ?? actor.monitor);
                     self._capas.add(capa);
                     actor.connect('destroy', () => self._capas?.delete(capa));
                 }
