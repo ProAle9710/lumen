@@ -8,8 +8,10 @@ escala = 2
 color = "#ffffff"
 brillo = [0.1, 0.65]
 fps = 15
-peces = 12                  # cantidad de peces (0-40); los del fondo son más tenues y lentos
-burbujas = true             # burbujas que suben desde el fondo
-algas = 6                   # cantidad de algas que se mecen (0-40)
+peces = 5                   # peces 3D: 1 protagonista, 2 medianos y el resto pequeños, cada uno en su carril (0-40)
+banco = 12                  # pececitos lejanos que siguen a un líder y se abren y cierran (0-40)
+burbujas = true             # burbujas que suben oscilando desde el fondo
+algas = 7                   # cantidad de algas que se mecen (0-40)
+rayos = false               # haces de luz diagonales tenues desde la superficie (desactivados por defecto)
 suelo = 0.88                # fracción del alto donde está la arena (deja sitio al dock: 1.0 = pegado al borde)
-velocidad = 1.0             # multiplicador de la velocidad de todo
+velocidad = 1.0             # multiplicador de la velocidad de todo (0 = quieto)

@@ -12,6 +12,9 @@ Fondo de escritorio animado, nativo y escrito en Rust, para GNOME (Wayland) y Wi
 | ![Planeta](docs/capturas/planeta.png) | ![Océano](docs/capturas/oceano.png) |
 | ![Acuario](docs/capturas/acuario.png) | ![Fuego](docs/capturas/fuego.png) |
 | ![Laberinto](docs/capturas/laberinto.png) | ![Plasma](docs/capturas/plasma.png) |
+| ![Nudo](docs/capturas/nudo.png) | ![Saturno](docs/capturas/saturno.png) |
+| ![Medusas](docs/capturas/medusas.png) | ![Faro](docs/capturas/faro.png) |
+| ![Aurora](docs/capturas/aurora.png) | |
 
 ## Instalación
 
