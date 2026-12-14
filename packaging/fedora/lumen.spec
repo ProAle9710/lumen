@@ -65,6 +65,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lumen.desktop
 %{_datadir}/applications/lumen.desktop
 
 %changelog
+* Mon Dec 14 2026 Lumen <noreply@github.com> - 0.2.2-1
+- Planeta: la Tierra real (continentes, nubes, hielo polar y luz) en lugar de un planeta inventado
+- Escenas nuevas: velero, ciudad y tormenta (17 en total)
+- Faro: deslumbramiento gradual cuando el haz apunta al espectador
+- Escena laberinto retirada
+
 * Mon Dec 14 2026 Lumen <noreply@github.com> - 0.2.1-1
 - Colección de 15 escenas ASCII 3D (nudo, saturno, medusas, newton, faro y aurora nuevas)
 - MSI: los builds manuales usan la versión del proyecto y se puede reinstalar la misma versión

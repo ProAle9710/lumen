@@ -12,4 +12,5 @@ horizonte = 0.6             # fila del horizonte, fracción del alto
 lluvia = 0.6                # densidad de la lluvia, 0 a 1
 relampagos = 6.0            # relámpagos por minuto (0 = ninguno)
 viento = -0.3               # inclinación de la lluvia, -1 (izquierda) a 1 (derecha)
-velocidad = 1.0             # escala del tiempo (nubes, mar, lluvia)
+velocidad = 1.0             # escala del tiempo (nubes, mar, relámpagos); la lluvia se acota a 1,5x
+                            # para que las gotas no avancen más que su longitud por tick

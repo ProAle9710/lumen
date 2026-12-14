@@ -19,9 +19,10 @@ const Z_LEJOS: f64 = 70.0;
 /// Alcance del haz sobre el agua (fracción del ancho).
 const ALCANCE: f64 = 0.42;
 const MAR: &[u8] = b".:-=+*#@";
-/// Exponente del lóbulo del deslumbramiento: cos^24 del ángulo entre el haz y
-/// la dirección al espectador (anchura a media altura ~0,5 rad, ~1,2 s a 4 vueltas/min).
-const LOBULO: i32 = 14;
+/// Exponente del lóbulo del deslumbramiento: cos^6 del ángulo entre el haz y
+/// la dirección al espectador (anchura a media altura ~0,94 rad, ~2,2 s a 4 vueltas/min).
+/// Un lóbulo ancho mantiene bajo el cambio por tick de la subida del halo.
+const LOBULO: i32 = 6;
 
 /// Onda: número de onda (kx, kz), amplitud, frecuencia y fase.
 struct Onda {
@@ -39,6 +40,8 @@ struct Faro {
     /// Intensidad del deslumbramiento (0 = desactivado).
     deslum: f64,
     semilla: u64,
+    /// Umbral tramado del velo por celda (cols*filas), precalculado.
+    velo_u: Vec<f64>,
     olas: Vec<Onda>,
     hy: f64,
     cx: f64,
@@ -229,6 +232,10 @@ pub(crate) fn nuevo(
         estrellas,
         deslum,
         semilla: sem,
+        velo_u: (0..ctx.filas)
+            .flat_map(|fy| (0..ctx.cols).map(move |fx| (fx, fy)))
+            .map(|(fx, fy)| unitario(hash(sem ^ 0x91, fx as i64, fy as i64, 0)))
+            .collect(),
         olas,
         hy,
         cx,
@@ -299,22 +306,23 @@ impl Faro {
         // Velo: sube el brillo de toda la escena; el cielo vacío se enciende
         // de forma tramada (umbral por celda) para no aparecer en bloque.
         let velo = 0.06 * g;
-        if velo > 0.01 {
-            for fy in 0..filas {
-                for fx in 0..cols {
-                    let i = (fy * cols + fx) as usize;
-                    let u = unitario(hash(self.semilla ^ 0x91, fx as i64, fy as i64, 0));
-                    if rej.celdas[i].1 > 0 {
-                        // Redondeo tramado: celdas del mismo nivel no saltan a la vez.
-                        let (ch, niv) = rej.celdas[i];
-                        let b = 1.0 - (1.0 - niv as f64 / NIVELES as f64) * (1.0 - velo);
-                        let n = ((b * NIVELES as f64 + u - 0.5).round() as u8).clamp(niv, NIVELES);
-                        rej.celdas[i] = (ch, n);
-                    } else {
-                        if velo > 0.01 + 0.08 * u {
-                            rej.set(fx, fy, b'.', 1);
-                        }
-                    }
+        let pre = self.velo_u.len() == (cols * filas) as usize;
+        for fy in 0..filas {
+            for fx in 0..cols {
+                let i = (fy * cols + fx) as usize;
+                let u = if pre {
+                    self.velo_u[i]
+                } else {
+                    unitario(hash(self.semilla ^ 0x91, fx as i64, fy as i64, 0))
+                };
+                if rej.celdas[i].1 > 0 {
+                    // Redondeo tramado: celdas del mismo nivel no saltan a la vez.
+                    let (ch, niv) = rej.celdas[i];
+                    let b = 1.0 - (1.0 - niv as f64 / NIVELES as f64) * (1.0 - velo);
+                    let n = ((b * NIVELES as f64 + u - 0.5).round() as u8).clamp(niv, NIVELES);
+                    rej.celdas[i] = (ch, n);
+                } else if velo > 0.08 * u {
+                    rej.set(fx, fy, b'.', 1);
                 }
             }
         }
@@ -324,7 +332,7 @@ impl Faro {
         let gs = g.sqrt();
         let sig = (0.1 * filas as f64 * gs).max(1.0);
         let a = 14.0 * g;
-        let r = 0.8 * filas as f64 * gs + 4.0;
+        let r = 0.8 * filas as f64 * g.powf(0.75) + 4.0;
         let (ri, r2) = (r.ceil() as i32 + 1, r * r);
         let (lx, ly) = (self.lx.floor() as i32, self.ly.floor() as i32);
         for fy in (ly - ri).max(0)..=(ly + ri).min(filas - 1) {
@@ -528,7 +536,10 @@ impl Generador for Faro {
         // cos = 1 (el dibujado pasa "de frente", vx = 0). Al ser opuestos,
         // |cos| cubre ambos (dos veces por vuelta).
         if self.deslum > 0.0 {
-            let g = ang.cos().abs().powi(LOBULO) * self.deslum;
+            // Con giro rápido el destello se atenúa (4 vueltas/min = defecto)
+            // para que nunca parpadee como un estroboscopio.
+            let atenua = (4.0 / self.vel.max(1e-9)).min(1.0);
+            let g = ang.cos().abs().powi(LOBULO) * self.deslum * atenua;
             self.deslumbrar(rej, g);
         }
     }
@@ -566,51 +577,61 @@ mod tests {
         assert_eq!(ra.celdas[0].1, 0);
     }
 
-    #[test]
-    fn sin_saltos_entre_ticks() {
-        let mut g = gen();
-        let (mut a, mut b) = (Rejilla::nueva(120, 68), Rejilla::nueva(120, 68));
-        for j in (0..600).step_by(37) {
-            g.calcular(j, &mut a);
-            g.calcular(j + 1, &mut b);
-            let cambian = a
-                .celdas
-                .iter()
-                .zip(&b.celdas)
-                .filter(|(x, y)| x != y)
-                .count();
-            // 30 %: el halo del deslumbramiento puede cambiar ~25 % en su subida.
-            assert!(
-                cambian < a.celdas.len() * 3 / 10,
-                "j={j}: cambian {cambian}"
-            );
-        }
+    fn gen_fps(fps: u32, src: &str) -> Box<dyn Generador> {
+        let ctx = ComunCtx {
+            cols: 120,
+            filas: 68,
+            semilla: 7,
+            fps,
+        };
+        nuevo(&src.parse().unwrap(), &ctx, &mut Vec::new())
     }
 
-    /// Recorre una vuelta completa del haz (15 s a 4 vueltas/min, 15 fps) y
-    /// mide la fracción de celdas que cambian entre ticks consecutivos. El
-    /// resto de la escena (mar) cambia ~3 % por tick; el halo del
-    /// deslumbramiento añade como mucho su anillo creciente, así que se
-    /// acota a 30 % (medido ~25 % en la subida del pico; un halo que apareciese de golpe superaría el
-    /// 50 %).
-    #[test]
-    fn deslumbramiento_gradual_en_una_vuelta() {
-        let mut g = gen();
+    /// Máximo de fracción de celdas cambiadas entre ticks consecutivos al
+    /// recorrer `segs` segundos a `fps`.
+    fn max_cambio(fps: u32, src: &str, segs: u32) -> f64 {
+        let mut g = gen_fps(fps, src);
         let (mut a, mut b) = (Rejilla::nueva(120, 68), Rejilla::nueva(120, 68));
         let mut max = 0.0f64;
         g.calcular(0, &mut a);
-        for j in 1..=225 {
+        for j in 1..=(segs * fps) as i64 {
             g.calcular(j, &mut b);
-            let cambian = a
+            let n = a
                 .celdas
                 .iter()
                 .zip(&b.celdas)
                 .filter(|(x, y)| x != y)
                 .count();
-            max = max.max(cambian as f64 / a.celdas.len() as f64);
+            max = max.max(n as f64 / a.celdas.len() as f64);
             std::mem::swap(&mut a, &mut b);
         }
-        assert!(max < 0.30, "máximo de celdas cambiadas por tick: {max}");
+        max
+    }
+
+    #[test]
+    fn sin_saltos_entre_ticks() {
+        // Sin deslumbramiento: solo mar y estrellas (máximo real ~4 %).
+        let m = max_cambio(15, "deslumbrar = 0.0", 40);
+        assert!(m < 0.10, "máximo de celdas cambiadas por tick: {m}");
+    }
+
+    /// Prueba de escala: una vuelta completa a 15 fps y a 60 fps. Un cambio
+    /// gradual reparte su variación en 4x más ticks (el pico por tick baja
+    /// ~4x); un salto real no baja al subir los fps.
+    #[test]
+    fn deslumbramiento_gradual_en_una_vuelta() {
+        let m1 = max_cambio(15, "", 15);
+        let m4 = max_cambio(60, "", 15);
+        eprintln!("faro: pico por tick {m1:.4} a 15 fps, {m4:.4} a 60 fps");
+        assert!(m1 < 0.25, "máximo a 15 fps: {m1}");
+        assert!(m1 > 2.5 * m4, "salto: {m1} a 15 fps vs {m4} a 60 fps");
+    }
+
+    /// Con giro rápido el deslumbramiento se atenúa: nada de estroboscopio.
+    #[test]
+    fn giro_rapido_no_destella() {
+        let m = max_cambio(15, "velocidad = 60.0", 4);
+        assert!(m < 0.20, "máximo a 60 vueltas/min: {m}");
     }
 
     #[test]
@@ -627,8 +648,8 @@ mod tests {
             mk("deslumbrar = 0.0", &mut Vec::new()),
         );
         let (mut rc, mut rs) = (Rejilla::nueva(120, 68), Rejilla::nueva(120, 68));
-        // Pico: ang = 0 (j = 0) y a la mitad de la vuelta (j = 112,5 no es
-        // entero; j = 0 basta). Lejos del pico: cuarto de vuelta (j = 56).
+        // Pico: ang = 0 (j = 0). Lejos del pico: cuarto de vuelta (j = 56,
+        // pues una vuelta dura 225 ticks a 4 vueltas/min y 15 fps).
         con.calcular(0, &mut rc);
         sin.calcular(0, &mut rs);
         let dens = |r: &Rejilla| r.celdas.iter().filter(|c| c.1 >= NIVELES - 1).count();

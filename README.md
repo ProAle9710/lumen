@@ -11,10 +11,11 @@ Fondo de escritorio animado, nativo y escrito en Rust, para GNOME (Wayland) y Wi
 | ![Toro](docs/capturas/toro.png) | ![Sólidos](docs/capturas/solidos.png) |
 | ![Planeta](docs/capturas/planeta.png) | ![Océano](docs/capturas/oceano.png) |
 | ![Acuario](docs/capturas/acuario.png) | ![Fuego](docs/capturas/fuego.png) |
-| ![Laberinto](docs/capturas/laberinto.png) | ![Plasma](docs/capturas/plasma.png) |
+| ![Velero](docs/capturas/velero.png) | ![Plasma](docs/capturas/plasma.png) |
 | ![Nudo](docs/capturas/nudo.png) | ![Saturno](docs/capturas/saturno.png) |
 | ![Medusas](docs/capturas/medusas.png) | ![Faro](docs/capturas/faro.png) |
-| ![Aurora](docs/capturas/aurora.png) | |
+| ![Aurora](docs/capturas/aurora.png) | ![Ciudad](docs/capturas/ciudad.png) |
+| ![Tormenta](docs/capturas/tormenta.png) | |
 
 ## Instalación
 
@@ -73,7 +74,7 @@ velocidad = 0.35
 
 Cada modo acepta sus propios parámetros; los de cada uno están en las escenas de ejemplo de `escenas/`.
 
-Escenas incluidas (15):
+Escenas incluidas (17):
 
 - `toro`: donut 3D giratorio.
 - `solidos`: sólidos platónicos girando.
@@ -84,11 +85,13 @@ Escenas incluidas (15):
 - `medusas`: medusas que laten y suben.
 - `newton`: cuna de Newton.
 - `oceano`: mar nocturno en líneas.
-- `faro`: faro con su haz sobre el mar.
+- `faro`: faro con su haz sobre el mar; al apuntar al espectador deslumbra de forma gradual (`deslumbrar`, 0 lo desactiva).
 - `aurora`: aurora boreal sobre montañas.
+- `velero`: velero nocturno con luna, estrellas y estrellas fugaces.
+- `ciudad`: ciudad junto al río con un puente por el que cruza un tren.
+- `tormenta`: nubes con relámpagos, rayos y lluvia sobre el mar.
 - `fuego`: fogata.
 - `acuario`: peces, burbujas y algas.
-- `laberinto`: se genera, se resuelve y se disuelve.
 - `plasma`: plasma clásico de senos.
 
 Siguen disponibles, sin escena de ejemplo, los modos `campo`, `lluvia`, `vida`, `cerebro`, `hormiga`, `elemental`, `ciclico`, `reaccion` e `interferencia` (autómatas y ruido).

@@ -399,7 +399,7 @@ impl Velero {
             } else {
                 (ch, 1 + (b * 6.0).round() as u8)
             };
-            subir(rej, px as i32, py as i32, c, niv);
+            subir(rej, px.floor() as i32, py.floor() as i32, c, niv);
         }
     }
 }
@@ -549,23 +549,44 @@ mod tests {
         assert_eq!(ra.celdas[0].1, 0);
     }
 
-    #[test]
-    fn sin_saltos_entre_ticks() {
-        let mut g = gen();
+    /// Máximo de fracción de celdas cambiadas entre ticks consecutivos al
+    /// recorrer `segs` segundos a `fps` (todos los ticks, incluidas las
+    /// estrellas fugaces del intervalo).
+    fn max_cambio(fps: u32, segs: u32) -> f64 {
+        let ctx = ComunCtx {
+            cols: 120,
+            filas: 68,
+            semilla: 7,
+            fps,
+        };
+        let mut g = nuevo(&toml::Table::new(), &ctx, &mut Vec::new());
         let (mut a, mut b) = (Rejilla::nueva(120, 68), Rejilla::nueva(120, 68));
-        let mut j = 0;
-        while j < 6000 {
-            g.calcular(j, &mut a);
-            g.calcular(j + 1, &mut b);
-            let cambian = a
+        let mut max = 0.0f64;
+        g.calcular(0, &mut a);
+        for j in 1..=(segs * fps) as i64 {
+            g.calcular(j, &mut b);
+            let n = a
                 .celdas
                 .iter()
                 .zip(&b.celdas)
                 .filter(|(x, y)| x != y)
                 .count();
-            assert!(cambian < a.celdas.len() / 4, "j={j}: cambian {cambian}");
-            j += 23;
+            max = max.max(n as f64 / a.celdas.len() as f64);
+            std::mem::swap(&mut a, &mut b);
         }
+        max
+    }
+
+    #[test]
+    fn sin_saltos_entre_ticks() {
+        // 200 s a 15 fps (3000 ticks, con varias estrellas fugaces). Máximo
+        // real ~3 %. La escala (15 vs 60 fps) separa un cambio gradual de un
+        // salto: el pico por tick debe bajar al subir los fps.
+        let m1 = max_cambio(15, 200);
+        let m4 = max_cambio(60, 200);
+        eprintln!("velero: pico por tick {m1:.4} a 15 fps, {m4:.4} a 60 fps");
+        assert!(m1 < 0.08, "máximo a 15 fps: {m1}");
+        assert!(m1 > 2.5 * m4, "salto: {m1} a 15 fps vs {m4} a 60 fps");
     }
 
     #[test]

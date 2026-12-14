@@ -284,7 +284,7 @@ impl Tormenta {
     /// Rayo fino: del interior de las nubes hacia el horizonte.
     fn rayo(&self, rej: &mut Rejilla) {
         for l in &self.luces {
-            if l.rayo < 0.05 {
+            if l.rayo < 0.01 {
                 continue;
             }
             let y0 = (l.cy - 0.25 * l.ry).max(1.0) as i32;
@@ -296,6 +296,12 @@ impl Tormenta {
             };
             let nivel = 1 + (l.rayo * 6.5).round() as u8;
             for y in y0..=y1 {
+                // Entrada tramada: con poca opacidad solo parte de las filas
+                // se dibuja, así el rayo se funde en vez de aparecer de golpe.
+                let u = unitario(hash(l.semilla, y as i64, 0, 0x3B));
+                if u >= l.rayo * 8.0 {
+                    continue;
+                }
                 let (a, b) = (xb(y), xb(y + 1));
                 let ch = if b - a > 0.6 {
                     b'\\'
@@ -439,7 +445,10 @@ impl Generador for Tormenta {
         }
 
         self.rayo(rej);
-        self.lluvia(rej, t);
+        // La lluvia acota su velocidad efectiva (1,5x): más rápido, las gotas
+        // avanzarían más que su longitud por tick y se verían saltar.
+        let t_ll = j as f64 / self.fps as f64 * self.vel.min(1.5);
+        self.lluvia(rej, t_ll);
     }
 
     fn anima(&self) -> bool {
@@ -490,22 +499,52 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sin_saltos_con_relampagos() {
-        // Muchos relámpagos: ningún par de ticks consecutivos cambia mucho.
-        let mut g = gen_con("relampagos = 20.0");
+    /// Máximo de celdas cambiadas entre ticks consecutivos a `fps`, en `segs`
+    /// segundos con muchos relámpagos.
+    fn peor_cambio(fps: u32, segs: u32, src: &str) -> f64 {
+        let ctx = ComunCtx {
+            cols: 120,
+            filas: 68,
+            semilla: 7,
+            fps,
+        };
+        let p: toml::Table = src.parse().unwrap();
+        let mut g = nuevo(&p, &ctx, &mut Vec::new());
         let (mut a, mut b) = (Rejilla::nueva(120, 68), Rejilla::nueva(120, 68));
         let total = a.celdas.len();
         let mut peor = 0;
         g.calcular(0, &mut a);
-        for j in 1..4000 {
+        for j in 1..=(segs * fps) as i64 {
             g.calcular(j, &mut b);
-            let c = cambian(&a, &b);
-            peor = peor.max(c);
-            assert!(c < total * 30 / 100, "j={j}: cambian {c} de {total}");
+            peor = peor.max(cambian(&a, &b));
             std::mem::swap(&mut a, &mut b);
         }
-        eprintln!("tormenta: peor cambio por tick {peor} de {total}");
+        peor as f64 / total as f64
+    }
+
+    #[test]
+    fn sin_saltos_con_relampagos() {
+        // Prueba de escala: el mismo intervalo a 15 y a 60 fps. Un cambio
+        // gradual reparte su variación en 4x más ticks; un salto real no baja.
+        // Se separa en relámpagos/nubes y lluvia: sumados, a 15 fps los
+        // cambios se solapan y comprimen la razón.
+        for (src, tope) in [
+            ("relampagos = 20.0\nlluvia = 0.0", 0.25),
+            ("relampagos = 0.0", 0.20),
+        ] {
+            let m1 = peor_cambio(15, 130, src);
+            let m4 = peor_cambio(60, 130, src);
+            eprintln!("tormenta ({src:?}): {m1:.4} a 15 fps, {m4:.4} a 60 fps");
+            assert!(m1 < tope, "{src:?}: máximo a 15 fps: {m1}");
+            assert!(
+                m1 > 2.5 * m4,
+                "{src:?}: salto: {m1} a 15 fps vs {m4} a 60 fps"
+            );
+        }
+        // Escena completa: solo tope absoluto (medido ~26 %).
+        let m = peor_cambio(15, 130, "relampagos = 20.0");
+        eprintln!("tormenta (completa): peor cambio por tick {m:.4} a 15 fps");
+        assert!(m < 0.32, "escena completa: {m}");
     }
 
     #[test]
@@ -580,18 +619,31 @@ mod tests {
             g.calcular(j, &mut r);
         }
         eprintln!("tormenta: {:?} por tick", t0.elapsed() / 600);
-        // Peor caso: solo ticks con relámpago activo.
+        // Peor caso: solo ticks con relámpago activo (nubes iluminadas).
+        // Preciso: se mide el brillo de las nubes y se toma la mitad superior.
+        let suma = |r: &Rejilla| r.celdas[..120 * 30].iter().map(|c| c.1 as u32).sum::<u32>();
+        let sumas: Vec<u32> = (0..3000)
+            .map(|j| {
+                g.calcular(j, &mut r);
+                suma(&r)
+            })
+            .collect();
+        let (mn, mx) = (*sumas.iter().min().unwrap(), *sumas.iter().max().unwrap());
+        let umbral = mn + (mx - mn) / 2;
         let mut n = 0;
         let mut tot = std::time::Duration::ZERO;
         for j in 0..3000 {
             let t = std::time::Instant::now();
             g.calcular(j, &mut r);
             let d = t.elapsed();
-            if j % 3 == 0 {
+            if sumas[j as usize] > umbral {
                 tot += d;
                 n += 1;
             }
         }
-        eprintln!("tormenta (rel. 20/min): {:?} por tick", tot / n);
+        eprintln!(
+            "tormenta (rel. 20/min, {n} ticks): {:?} por tick",
+            tot / n.max(1)
+        );
     }
 }
