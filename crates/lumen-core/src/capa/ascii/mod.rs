@@ -37,6 +37,7 @@ mod plasma;
 mod reaccion;
 mod saturno;
 mod solidos;
+mod tormenta;
 mod toro;
 mod vida;
 
@@ -143,6 +144,7 @@ fn claves(modo: &str) -> Option<&'static [&'static str]> {
         "saturno" => saturno::CLAVES,
         "medusas" => medusas::CLAVES,
         "faro" => faro::CLAVES,
+        "tormenta" => tormenta::CLAVES,
         "aurora" => aurora::CLAVES,
         "newton" => newton::CLAVES,
         "solidos" => solidos::CLAVES,
@@ -174,6 +176,7 @@ fn constructor(modo: &str) -> Option<Constructor> {
         "saturno" => saturno::nuevo,
         "medusas" => medusas::nuevo,
         "faro" => faro::nuevo,
+        "tormenta" => tormenta::nuevo,
         "aurora" => aurora::nuevo,
         "newton" => newton::nuevo,
         "solidos" => solidos::nuevo,

@@ -1,0 +1,15 @@
+nombre = "ASCII Tormenta"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "tormenta"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+horizonte = 0.6             # fila del horizonte, fracción del alto
+lluvia = 0.6                # densidad de la lluvia, 0 a 1
+relampagos = 6.0            # relámpagos por minuto (0 = ninguno)
+viento = -0.3               # inclinación de la lluvia, -1 (izquierda) a 1 (derecha)
+velocidad = 1.0             # escala del tiempo (nubes, mar, lluvia)
