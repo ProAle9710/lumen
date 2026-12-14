@@ -579,7 +579,7 @@ impl App {
             self.semilla,
         );
         if let Some(par) = self.lienzos.first() {
-            rotador.sincronizar_con(&par.rotador, t);
+            rotador.sincronizar_con(&par.rotador, false, t);
         }
         Ok(Lienzo {
             ventana,
@@ -641,7 +641,7 @@ impl App {
     }
 
     /// Reanuda el lienzo `i`; si se perdió rotaciones mientras estaba parado,
-    /// se alinea con otro lienzo activo.
+    /// se alinea con otro lienzo activo con un fundido desde su último cuadro.
     fn reanudar(&mut self, i: usize, t: f64) {
         if self.pausado {
             return; // todos pararon a la vez: siguen alineados
@@ -657,7 +657,7 @@ impl App {
             let (x, y) = self.lienzos.split_at_mut(i);
             (&mut y[0], &x[par])
         };
-        a.rotador.sincronizar_con(&b.rotador, t);
+        a.rotador.sincronizar_con(&b.rotador, true, t);
     }
 
     /// Explorer se reinició (o la ventana murió): se suelta ventana y superficie del
