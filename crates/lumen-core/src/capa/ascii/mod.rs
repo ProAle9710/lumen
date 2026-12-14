@@ -16,20 +16,26 @@ use crate::geom::Rect;
 use crate::texto::Atlas;
 
 mod acuario;
+mod aurora;
 mod campo;
 mod cerebro;
 mod ciclico;
 mod elemental;
+mod faro;
 mod fuego;
 mod hormiga;
 mod interferencia;
 mod laberinto;
 mod lava;
 mod lluvia;
+mod medusas;
+mod newton;
+mod nudo;
 mod oceano;
 mod planeta;
 mod plasma;
 mod reaccion;
+mod saturno;
 mod solidos;
 mod toro;
 mod vida;
@@ -133,6 +139,12 @@ fn claves(modo: &str) -> Option<&'static [&'static str]> {
         "interferencia" => interferencia::CLAVES,
         "toro" => toro::CLAVES,
         "laberinto" => laberinto::CLAVES,
+        "nudo" => nudo::CLAVES,
+        "saturno" => saturno::CLAVES,
+        "medusas" => medusas::CLAVES,
+        "faro" => faro::CLAVES,
+        "aurora" => aurora::CLAVES,
+        "newton" => newton::CLAVES,
         "solidos" => solidos::CLAVES,
         "planeta" => planeta::CLAVES,
         "lava" => lava::CLAVES,
@@ -158,6 +170,12 @@ fn constructor(modo: &str) -> Option<Constructor> {
         "interferencia" => interferencia::nuevo,
         "toro" => toro::nuevo,
         "laberinto" => laberinto::nuevo,
+        "nudo" => nudo::nuevo,
+        "saturno" => saturno::nuevo,
+        "medusas" => medusas::nuevo,
+        "faro" => faro::nuevo,
+        "aurora" => aurora::nuevo,
+        "newton" => newton::nuevo,
         "solidos" => solidos::nuevo,
         "planeta" => planeta::nuevo,
         "lava" => lava::nuevo,
@@ -219,6 +237,47 @@ pub(crate) fn ruido(semilla: u64, x: f64, y: f64) -> f64 {
 /// Dos octavas, normalizado a [0, 1].
 pub(crate) fn fractal(semilla: u64, x: f64, y: f64) -> f64 {
     (ruido(semilla, x, y) + 0.5 * ruido(semilla ^ 0x51, x * 2.0 + 17.3, y * 2.0 + 9.1)) / 1.5
+}
+
+/// Lee un booleano; si no lo es, avisa y usa el valor por defecto.
+pub(crate) fn bool_param(
+    p: &toml::Table,
+    clave: &str,
+    defecto: bool,
+    avisos: &mut Vec<String>,
+) -> bool {
+    match p.get(clave) {
+        None => defecto,
+        Some(v) => v.as_bool().unwrap_or_else(|| {
+            avisos.push(format!("{clave}: se esperaba true/false, se usa {defecto}"));
+            defecto
+        }),
+    }
+}
+
+/// Lee `centro` = [x, y] en 0..1; si falta o es inválido (con aviso) usa
+/// `defecto`.
+pub(crate) fn centro(p: &toml::Table, defecto: (f64, f64), avisos: &mut Vec<String>) -> (f64, f64) {
+    let Some(v) = p.get("centro") else {
+        return defecto;
+    };
+    let n = |v: &toml::Value| v.as_float().or(v.as_integer().map(|i| i as f64));
+    let valido = v.as_array().and_then(|a| match a.as_slice() {
+        [x, y] => match (n(x), n(y)) {
+            (Some(x), Some(y)) if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => {
+                Some((x, y))
+            }
+            _ => None,
+        },
+        _ => None,
+    });
+    valido.unwrap_or_else(|| {
+        avisos.push(format!(
+            "centro: se esperaba [x, y] en 0..1, se usa [{}, {}]",
+            defecto.0, defecto.1
+        ));
+        defecto
+    })
 }
 
 /// Cadena de un param: solo ASCII imprimible (sin espacio salvo que se

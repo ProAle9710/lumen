@@ -1,0 +1,15 @@
+nombre = "ASCII Newton"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "newton"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+velocidad = 1.0             # ritmo del péndulo (0 = quieto)
+bolas = 5                   # número de bolas (3-7)
+centro = [0.5, 0.5]         # fracción [x, y]
+tamano = 0.085              # radio de bola, fracción del alto
+# rampa = ".,-~:;=!*#$@"    # caracteres de menos a más brillo

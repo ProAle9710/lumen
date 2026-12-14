@@ -1,0 +1,14 @@
+nombre = "ASCII Medusas"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "medusas"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+medusas = 4                 # número de medusas (1-8)
+velocidad = 1.0             # ritmo del movimiento (0 = quieto)
+tamano = 0.09               # radio de la campana cercana, fracción del alto
+# rampa = ".,-~:;=!*#$@"    # caracteres de menos a más brillo

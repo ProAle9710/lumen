@@ -1,0 +1,16 @@
+nombre = "ASCII Saturno"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "saturno"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+radio = 0.18                # radio del planeta, fracción del alto de pantalla
+centro = [0.5, 0.45]        # fracción [x, y]
+velocidad = 0.15            # rad/s de rotación del planeta
+inclinacion = 10            # grados de inclinación lateral del eje (anillos casi horizontales)
+lunas = 3                   # lunas en órbita lenta (0 a 4)
+# rampa = ".,-~:;=!*#$@"    # caracteres de menos a más luz

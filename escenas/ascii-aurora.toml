@@ -1,0 +1,15 @@
+nombre = "ASCII Aurora"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "aurora"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+velocidad = 1.0             # ritmo de las cortinas (0 = quieto)
+bandas = 3                  # cortinas de luz, de 1 a 4
+montanas = 0.7              # fila de la cresta media, fracción del alto (0.45–0.78)
+reflejo = false             # reflejo atenuado de la aurora en el lago
+estrellas = true            # estrellas tenues, algunas titilan

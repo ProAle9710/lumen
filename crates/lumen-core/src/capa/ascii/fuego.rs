@@ -3,8 +3,8 @@
 //! modulado por un perfil que se apaga con la altura y hacia los lados.
 
 use super::{
-    fractal, hash, mezcla, num_rango, ruido, suave, texto_param, unitario, ComunCtx, Generador,
-    Rejilla, NIVELES,
+    bool_param, fractal, hash, mezcla, num_rango, ruido, suave, texto_param, unitario, ComunCtx,
+    Generador, Rejilla, NIVELES,
 };
 use std::f64::consts::TAU;
 
@@ -30,17 +30,6 @@ struct Fuego {
     vel: f64,
     chispas: bool,
     rampa: Vec<u8>,
-}
-
-/// Lee un booleano; si no lo es, avisa y usa el valor por defecto.
-fn bool_param(p: &toml::Table, clave: &str, defecto: bool, avisos: &mut Vec<String>) -> bool {
-    match p.get(clave) {
-        None => defecto,
-        Some(v) => v.as_bool().unwrap_or_else(|| {
-            avisos.push(format!("{clave}: se esperaba true/false, se usa {defecto}"));
-            defecto
-        }),
-    }
 }
 
 /// Rampa del usuario; con menos de 2 caracteres no hay gradación y se avisa.

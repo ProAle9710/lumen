@@ -68,26 +68,27 @@ fps = 15
 velocidad = 0.35
 ```
 
-Cada modo acepta sus propios parámetros; los de cada uno están en las escenas de ejemplo de `escenas/`. Modos disponibles:
+Cada modo acepta sus propios parámetros; los de cada uno están en las escenas de ejemplo de `escenas/`.
 
-- `campo`: nubes de ruido fractal que se desplazan.
-- `lluvia`: columnas de caracteres que caen con estela.
-- `vida`: autómata tipo Vida con regla configurable.
-- `cerebro`: Brian's Brain.
-- `hormiga`: hormigas de Langton.
-- `elemental`: autómata celular 1D de Wolfram.
-- `ciclico`: autómata cíclico que genera espirales.
-- `reaccion`: reacción-difusión de Gray-Scott.
-- `plasma`: plasma clásico de senos.
-- `interferencia`: ondas circulares con efecto moiré.
+Escenas incluidas (15):
+
 - `toro`: donut 3D giratorio.
-- `laberinto`: se genera, se resuelve y se disuelve.
 - `solidos`: sólidos platónicos girando.
+- `nudo`: nudo de trébol 3D.
 - `planeta`: esfera con continentes, nubes y luz.
+- `saturno`: planeta con anillos y lunas.
 - `lava`: lámpara de lava.
+- `medusas`: medusas que laten y suben.
+- `newton`: cuna de Newton.
 - `oceano`: mar nocturno en líneas.
-- `fuego`: fogata o franja de llamas.
+- `faro`: faro con su haz sobre el mar.
+- `aurora`: aurora boreal sobre montañas.
+- `fuego`: fogata.
 - `acuario`: peces, burbujas y algas.
+- `laberinto`: se genera, se resuelve y se disuelve.
+- `plasma`: plasma clásico de senos.
+
+Siguen disponibles, sin escena de ejemplo, los modos `campo`, `lluvia`, `vida`, `cerebro`, `hormiga`, `elemental`, `ciclico`, `reaccion` e `interferencia` (autómatas y ruido).
 
 Para una vista previa sin tocar el fondo:
 

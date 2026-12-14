@@ -1,0 +1,14 @@
+nombre = "ASCII Faro"
+fondo = "#000000"
+
+[[capa]]
+tipo = "ascii"
+modo = "faro"
+escala = 2
+color = "#ffffff"
+brillo = [0.1, 0.65]
+fps = 15
+velocidad = 4.0             # giro del haz en vueltas/min (0 = quieto)
+horizonte = 0.55            # fila del horizonte, fracción del alto
+lado = "derecha"            # lado del promontorio: "derecha" o "izquierda"
+estrellas = true            # estrellas tenues, algunas titilan

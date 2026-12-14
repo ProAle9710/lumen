@@ -4,7 +4,9 @@
 //! Como el toro: z-buffer por celda, luminancia → rampa, celdas cuadradas y
 //! función pura del tiempo (sin estado entre ticks).
 
-use super::{entero_rango, num_rango, suave, texto_param, ComunCtx, Generador, Rejilla, NIVELES};
+use super::{
+    centro, entero_rango, num_rango, suave, texto_param, ComunCtx, Generador, Rejilla, NIVELES,
+};
 
 /// Claves TOML propias de este modo.
 pub(crate) const CLAVES: &[&str] = &["radio", "centro", "velocidad", "cambio", "rampa"];
@@ -141,35 +143,13 @@ fn crear_solidos() -> Vec<Solido> {
     ]
 }
 
-/// Lee `centro` = [x, y] en 0..1 (por defecto [0.5, 0.5]) con aviso.
-fn centro(p: &toml::Table, avisos: &mut Vec<String>) -> (f64, f64) {
-    let aviso = "centro: se esperaba [x, y] en 0..1, se usa [0.5, 0.5]";
-    let Some(v) = p.get("centro") else {
-        return (0.5, 0.5);
-    };
-    let n = |v: &toml::Value| v.as_float().or(v.as_integer().map(|i| i as f64));
-    match v.as_array() {
-        Some(a) if a.len() == 2 => match (n(&a[0]), n(&a[1])) {
-            (Some(x), Some(y)) if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => (x, y),
-            _ => {
-                avisos.push(aviso.into());
-                (0.5, 0.5)
-            }
-        },
-        _ => {
-            avisos.push(aviso.into());
-            (0.5, 0.5)
-        }
-    }
-}
-
 pub(crate) fn nuevo(
     p: &toml::Table,
     ctx: &ComunCtx,
     avisos: &mut Vec<String>,
 ) -> Box<dyn Generador> {
     let radio = num_rango(p, "radio", 0.33, 0.02, 1.0, avisos);
-    let (fx, fy) = centro(p, avisos);
+    let (fx, fy) = centro(p, (0.5, 0.5), avisos);
     let n = (ctx.cols * ctx.filas) as usize;
     Box::new(Solidos {
         fps: ctx.fps,

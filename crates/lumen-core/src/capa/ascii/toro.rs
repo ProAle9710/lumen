@@ -2,7 +2,7 @@
 //! celda y luminancia → rampa. Las celdas son cuadradas: sin corrección de
 //! aspecto. Función pura del tiempo: sin estado.
 
-use super::{num_rango, texto_param, ComunCtx, Generador, Rejilla, NIVELES};
+use super::{centro, num_rango, texto_param, ComunCtx, Generador, Rejilla, NIVELES};
 use std::f64::consts::TAU;
 
 /// Claves TOML propias de este modo.
@@ -34,30 +34,7 @@ pub(crate) fn nuevo(
     avisos: &mut Vec<String>,
 ) -> Box<dyn Generador> {
     let radio = num_rango(p, "radio", 0.35, 0.02, 1.0, avisos);
-    let (fx, fy) = match p.get("centro").and_then(|v| v.as_array()) {
-        Some(a) if a.len() == 2 => {
-            let n = |v: &toml::Value| v.as_float().or(v.as_integer().map(|i| i as f64));
-            match (n(&a[0]), n(&a[1])) {
-                (Some(x), Some(y)) if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => {
-                    (x, y)
-                }
-                _ => {
-                    avisos.push("centro: se esperaba [x, y] en 0..1, se usa [0.5, 0.5]".into());
-                    (0.5, 0.5)
-                }
-            }
-        }
-        Some(_) => {
-            avisos.push("centro: se esperaba [x, y] en 0..1, se usa [0.5, 0.5]".into());
-            (0.5, 0.5)
-        }
-        None => {
-            if p.contains_key("centro") {
-                avisos.push("centro: se esperaba [x, y] en 0..1, se usa [0.5, 0.5]".into());
-            }
-            (0.5, 0.5)
-        }
-    };
+    let (fx, fy) = centro(p, (0.5, 0.5), avisos);
     // Radio exterior en celdas: radio × alto.
     let r_celdas = radio * ctx.filas as f64;
     let k1 = r_celdas * K2 / (R1 + R2);
