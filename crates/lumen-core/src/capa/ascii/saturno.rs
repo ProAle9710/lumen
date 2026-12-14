@@ -7,7 +7,9 @@
 //! pocas lunas de una celda en órbita lenta. Las celdas son cuadradas.
 //!
 //! Cada celda tiene un único valor de luminancia que decide el carácter de
-//! la rampa; sin texturas ni ruido. Función pura del tiempo, sin estado.
+//! la rampa. Con vida suave: tormentas ovales y ondulaciones en longitud,
+//! textura de anillos que gira por zonas (kepleriano), balanceo lento de la
+//! vista y lunas ágiles. Función pura del tiempo, sin estado.
 
 use super::{centro, num_rango, suave, texto_param, ComunCtx, Generador, Rejilla, NIVELES};
 use crate::capa::entero_rango;
@@ -32,6 +34,17 @@ const ANILLO_IN: f64 = 1.25;
 const ANILLO_OUT: f64 = 2.3;
 /// Luz (hacia la fuente; z hacia el espectador).
 const LUZ: [f64; 3] = [-0.4, 0.3, 0.87];
+/// Giro del planeta (rad por unidad de `ts`): cruza la cara en ~22 s.
+const GIRO: f64 = 0.14;
+/// Balanceo de la vista: periodo (unidades de `ts`), amplitud de la
+/// inclinación lateral y del cabeceo (rad).
+const BAL_PERIODO: f64 = 40.0;
+const BAL_INCL: f64 = 8.0 * PI / 180.0;
+const BAL_CAB: f64 = 3.0 * PI / 180.0;
+/// Velocidad angular de la textura del anillo a ρ = 1 (rad por `ts`).
+const GIRO_ANILLO: f64 = 0.3;
+/// Velocidad orbital de la luna más interior (rad por `ts`, ≈17 s/órbita).
+const GIRO_LUNA: f64 = 0.37;
 
 type V3 = [f64; 3];
 
@@ -56,6 +69,8 @@ struct Saturno {
     base: [V3; 3],
     /// Eje del planeta (normal del plano de los anillos) en la vista.
     eje: V3,
+    /// Inclinación lateral base (rad).
+    incl: f64,
     luz: V3,
     lunas: Vec<Luna>,
 }
@@ -82,9 +97,9 @@ fn densidad(rho: f64) -> f64 {
 }
 
 /// Matriz vista → cuerpo: Rz(-inclinación) y luego Rx(-cabeceo).
-fn matriz_base(incl: f64) -> [V3; 3] {
+fn matriz_base(incl: f64, cabeceo: f64) -> [V3; 3] {
     let (sz, cz) = incl.sin_cos();
-    let (sx, cx) = CABECEO.sin_cos();
+    let (sx, cx) = cabeceo.sin_cos();
     let rz = [[cz, sz, 0.0], [-sz, cz, 0.0], [0.0, 0.0, 1.0]];
     let rx = [[1.0, 0.0, 0.0], [0.0, cx, sx], [0.0, -sx, cx]];
     let mut base = [[0.0; 3]; 3];
@@ -102,13 +117,13 @@ pub(crate) fn nuevo(
     avisos: &mut Vec<String>,
 ) -> Box<dyn Generador> {
     let radio = num_rango(p, "radio", 0.18, 0.02, 0.45, avisos);
-    let vel = num_rango(p, "velocidad", 0.15, 0.0, 10.0, avisos);
+    let vel = num_rango(p, "velocidad", 1.0, 0.0, 10.0, avisos);
     let incl = num_rango(p, "inclinacion", 10.0, -60.0, 60.0, avisos) * PI / 180.0;
     let n_lunas = entero_rango(p, "lunas", 3, 0, 4, avisos) as usize;
     let (fx, fy) = centro(p, (0.5, 0.45), avisos);
     let rampa = texto_param(p, "rampa", RAMPA_SATURNO, true, avisos);
 
-    let base = matriz_base(incl);
+    let base = matriz_base(incl, CABECEO);
 
     // Lunas: órbitas lejanas, algo inclinadas, lentas (más lejos, más lento).
     let lunas = (0..n_lunas)
@@ -118,7 +133,7 @@ pub(crate) fn nuevo(
             Luna {
                 orbita,
                 fase: 1.1 + 2.3 * i as f64,
-                vel: 0.5 / orbita.powf(1.5),
+                vel: GIRO_LUNA * (orbita / 2.7).powf(-1.5),
                 sinc: inc.sin(),
                 cinc: inc.cos(),
             }
@@ -134,6 +149,7 @@ pub(crate) fn nuevo(
         r: radio * ctx.filas as f64,
         base,
         eje: base[1],
+        incl,
         luz: norm(LUZ),
         lunas,
     })
@@ -142,7 +158,7 @@ pub(crate) fn nuevo(
 impl Saturno {
     #[cfg(test)]
     fn nuevo_para_test(ctx: &ComunCtx) -> Saturno {
-        let base = matriz_base(10.0f64 * PI / 180.0);
+        let base = matriz_base(10.0f64 * PI / 180.0, CABECEO);
         Saturno {
             fps: ctx.fps,
             vel: 0.0,
@@ -152,6 +168,7 @@ impl Saturno {
             r: 0.18 * ctx.filas as f64,
             base,
             eje: base[1],
+            incl: 10.0f64 * PI / 180.0,
             luz: norm(LUZ),
             lunas: Vec::new(),
         }
@@ -182,7 +199,18 @@ impl Saturno {
         ];
         let lat = u[1].clamp(-1.0, 1.0).asin();
         let lon = u[2].atan2(u[0]) - giro;
-        let banda = 0.15 * (lat * 9.0).sin() + 0.04 * (lon * 2.0 + lat * 3.0).sin();
+        // Los bordes de las bandas ondulan con la longitud; dos tormentas
+        // ovaladas (una clara y otra oscura) delatan el giro.
+        let ond = 0.35 * (lon * 2.0 + 1.0).sin() + 0.2 * (lon * 3.0 - lat * 2.0).sin();
+        let ovalo = |lo: f64, la: f64, ax: f64, ay: f64| {
+            let dl = (lon - lo + PI).rem_euclid(TAU) - PI;
+            let (x, y) = (dl / ax, (lat - la) / ay);
+            (-(x * x + y * y)).exp()
+        };
+        let banda = 0.15 * (lat * 9.0 + ond).sin()
+            + 0.04 * (lon * 2.0 + lat * 3.0).sin()
+            + 0.3 * ovalo(0.0, 0.35, 0.4, 0.15)
+            - 0.22 * ovalo(2.6, -0.3, 0.3, 0.12);
         // Sombra del anillo: se sigue el rayo hacia el sol hasta el ecuador.
         let mut sombra = 1.0;
         let den = dot(self.eje, self.luz);
@@ -203,7 +231,7 @@ impl Saturno {
     /// Lunas de una celda; ocultas si pasan por detrás del planeta.
     fn dibujar_lunas(&self, rej: &mut Rejilla, ts: f64) {
         for lu in &self.lunas {
-            let (s, c) = (lu.fase + ts * lu.vel).sin_cos();
+            let (s, c) = (lu.fase + (ts * lu.vel) % TAU).sin_cos();
             let m = [
                 lu.orbita * c,
                 lu.orbita * s * lu.sinc,
@@ -240,7 +268,11 @@ impl Generador for Saturno {
     fn calcular(&mut self, j: i64, rej: &mut Rejilla) {
         let t = j as f64 / self.fps as f64;
         let ts = t * self.vel;
-        let giro = ts % TAU;
+        let giro = (ts * GIRO) % TAU;
+        // Balanceo lento de la vista (nulo con velocidad 0).
+        let bal = (TAU * ts / BAL_PERIODO).sin();
+        self.base = matriz_base(self.incl + BAL_INCL * bal, CABECEO + BAL_CAB * bal);
+        self.eje = self.base[1];
         rej.limpiar();
         let a = self.eje;
         let l = self.luz;
@@ -259,6 +291,7 @@ impl Generador for Saturno {
                 let zs = (r2 < 1.0).then(|| (1.0 - r2).sqrt());
                 // Anillo: z donde el rayo corta el plano ecuatorial.
                 let mut anillo = None;
+                let mut rho_z = 0.0;
                 if a[2].abs() > 1e-3 {
                     let z = -(a[0] * dx + a[1] * dy) / a[2];
                     let rho = (r2 + z * z).sqrt();
@@ -267,6 +300,7 @@ impl Generador for Saturno {
                         // El anillo cuenta si es denso y va por delante.
                         if op >= 0.06 && zs.is_none_or(|zs| z > zs) {
                             anillo = Some((z, op));
+                            rho_z = rho;
                         }
                     }
                 }
@@ -280,7 +314,21 @@ impl Generador for Saturno {
                     } else {
                         1.0
                     };
-                    0.7 * op * (0.12 + 0.5 * sombra)
+                    // Textura que gira por zonas (C, B, A), más rápida
+                    // dentro; continua en t.
+                    let zona: f64 = if rho_z < 1.5 {
+                        1.25
+                    } else if rho_z < 2.05 {
+                        1.75
+                    } else {
+                        2.15
+                    };
+                    let u = [dot(self.base[0], p), dot(self.base[2], p)];
+                    let ang = u[1].atan2(u[0]) - (ts * GIRO_ANILLO * zona.powf(-1.5)) % TAU;
+                    let tex = 1.0
+                        + 0.16 * (3.0 * ang + 5.0 * rho_z).sin()
+                        + 0.1 * (7.0 * ang - 9.0 * rho_z).sin();
+                    0.7 * op * tex * (0.12 + 0.5 * sombra)
                 } else if let Some(zs) = zs {
                     self.esfera([dx, dy, zs], giro)
                 } else {
