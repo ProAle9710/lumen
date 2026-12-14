@@ -78,7 +78,7 @@ Escenas incluidas (15):
 - `toro`: donut 3D giratorio.
 - `solidos`: sólidos platónicos girando.
 - `nudo`: nudo de trébol 3D.
-- `planeta`: esfera con continentes, nubes y luz.
+- `planeta`: la Tierra real girando, con nubes, hielo polar y luz (`superficie = "ruido"` para un planeta inventado).
 - `saturno`: planeta con anillos y lunas.
 - `lava`: lámpara de lava.
 - `medusas`: medusas que laten y suben.
@@ -111,3 +111,5 @@ packaging/fedora/build-rpm.sh 0.2.1     # RPM en target/rpm/
 ## Licencia
 
 [MIT](LICENSE)
+
+Costas de la escena `planeta`: [Natural Earth](https://www.naturalearthdata.com/) (dominio público), convertidas con `tools/tierra_mascara.py`.

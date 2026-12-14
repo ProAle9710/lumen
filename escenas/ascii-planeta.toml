@@ -4,7 +4,7 @@ fondo = "#000000"
 [[capa]]
 tipo = "ascii"
 modo = "planeta"
-escala = 2
+escala = 1
 color = "#ffffff"
 brillo = [0.1, 0.65]
 fps = 15
@@ -12,5 +12,8 @@ radio = 0.38                # fracción del alto de pantalla
 centro = [0.5, 0.5]         # fracción [x, y]
 velocidad = 0.12            # rad/s de rotación sobre su eje
 nubes = true                # capa de nubes que se mueve más rápido que la superficie
+superficie = "tierra"       # "tierra" (Tierra real) | "ruido" (continentes inventados)
+nubes_cobertura = 0.28      # 0..1, solo con "tierra"; bajo para ver bien los continentes
 # rampa_tierra = "-=+*#%@"  # caracteres de tierra, de menos a más luz
 # rampa_mar = ".,:;"        # caracteres de océano, de menos a más luz
+# rampa_hielo = "#%@"     # caracteres del hielo (polos, Groenlandia), de menos a más luz
