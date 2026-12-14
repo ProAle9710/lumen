@@ -4,6 +4,8 @@
 
 Fondo de escritorio animado, nativo y escrito en Rust, para GNOME (Wayland) y Windows. Las escenas son arte ASCII que se dibuja a pocos fotogramas por segundo y solo redibuja las celdas que cambian, así que el consumo de CPU y batería es muy bajo.
 
+Funciona con varios monitores (GNOME y Windows): cada uno muestra el fondo animado con la misma escena sincronizada, y la pausa (ventana a pantalla completa, etc.) se aplica por monitor.
+
 ## Capturas
 
 | | |
@@ -30,6 +32,8 @@ gnome-extensions enable lumen@darkware
 ```
 
 3. Cierra sesión y vuelve a entrar.
+
+El RPM instala la extensión completa (`extension.js`, `monitores.js` y el resto de archivos); si la copias a mano, incluye también `monitores.js`.
 
 ### Windows
 

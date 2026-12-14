@@ -48,6 +48,15 @@ pub enum Orden {
     /// `visible <i> ...`: lo mismo para el monitor `i`.
     VisibleEn(usize, Option<Vec<RectMonitor>>),
     /// `monitores WxH[,WxH...]`: lista completa de monitores (índices 0..N-1).
+    ///
+    /// Contrato con la extensión: tras `monitores` (y tras `tamano`, con o sin índice)
+    /// los lienzos conservados pierden su región visible (vuelve a `todo`) y su pausa
+    /// propia (`pausa <i>`; si estaban en pausa se reanudan y se re-sincronizan con
+    /// fundido). La pausa global no se toca. La extensión debe reenviar `pausa <i>` y
+    /// `visible <i>`. El socket responde `ok` en cuanto la orden entra en la cola, antes
+    /// de que el bucle cree los lienzos nuevos: un `pausa <i>`/`visible <i>` posterior
+    /// puede recibir `error` (lienzo aún inexistente, o no se pudo crear) y el cliente
+    /// debe reintentarlo sin bloquear otras órdenes.
     Monitores(Vec<(u32, u32)>),
     /// Windows: la ventana ya no existe (Explorer se reinició); hay que recrearla.
     #[cfg(windows)]

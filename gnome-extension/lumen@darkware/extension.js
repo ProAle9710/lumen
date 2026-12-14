@@ -30,6 +30,8 @@ const ESPERA_MAX_S = 60;
 const KILL_TRAS_MS = 3000;
 const REINTENTO_SOCKET_MS = 500;
 const MAX_REINTENTOS_SOCKET = 20;
+const REINTENTO_RECHAZO_MS = 500;  // espera propia de una clave cuyo `error` es del motor (lienzo aún sin crear)
+const MAX_RECHAZOS = 10;           // tras tantos `error` seguidos se deja la clave hasta que cambie su texto
 const ENVIO_TIMEOUT_MS = 2000;
 const VISIBLE_MS = 50;        // separación mínima entre cálculos de la región visible
 const ANIMACION_MS = 300;     // margen para que acaben las animaciones del shell
@@ -112,6 +114,7 @@ class Motor {
         this._enviado = new Map();   // clave -> texto de la última orden confirmada al motor actual
         this._enviando = false;
         this._retryId = 0;
+        this._rechazos = new Map();  // clave -> {texto, n, hasta}: el motor respondió `error` (se salta sin bloquear las demás)
         this._visDesistido = false;  // el motor no conoce `visible`
         this._visCbs = new Map();    // monitor -> callback al confirmarse su región deseada
         this._activas = new Set();   // órdenes en vuelo ({cancel, timeoutId}): cada una con el suyo
@@ -181,6 +184,7 @@ class Motor {
         this._gen++;
         this._tamanosMotor = [...lanzados];
         this._enviado.clear(); // un motor nuevo arranca sin pausas y con `visible todo`
+        this._rechazos.clear();
         if (this._retryId) { GLib.source_remove(this._retryId); this._retryId = 0; }
         proc.wait_async(null, (p, res) => {
             try { p.wait_finish(res); } catch (_e) { /* ignorar */ }
@@ -237,6 +241,13 @@ class Motor {
         this._bombear(0);
     }
 
+    /** Fija de golpe la pausa global y la de cada monitor (`mon[i]`), con un solo bombeo (sin órdenes intermedias). */
+    fijarPausas(pausa, mon) {
+        this._deseado.set('g', pausa);
+        mon.forEach((p, i) => this._deseado.set(`p${i}`, p));
+        this._bombear(0);
+    }
+
     /** Pausa propia del monitor `i` (pantalla completa, ventanas que lo tapan...). */
     fijarPausaMonitor(i, pausa) {
         if (this._deseado.get(`p${i}`) === pausa) return;
@@ -275,9 +286,13 @@ class Motor {
         const ctx = this._ctx();
         // Las pausas antes que las regiones.
         const claves = [...this._deseado.keys()].sort((a, b) => (a[0] === 'v') - (b[0] === 'v'));
+        const ahora = GLib.get_monotonic_time() / 1000;
         for (const clave of claves) {
             const texto = textoOrden(clave, this._deseado, ctx);
-            if (texto !== null && this._enviado.get(clave) !== texto) return {clave, texto};
+            if (texto === null || this._enviado.get(clave) === texto) continue;
+            const r = this._rechazos.get(clave);
+            if (r && r.texto === texto && r.hasta > ahora) continue; // el motor la rechazó: espera propia
+            return {clave, texto};
         }
         return null;
     }
@@ -286,13 +301,13 @@ class Motor {
     _bombear(n) {
         if (this._enviando || !this._proc || this._parado) return;
         const sig = this._siguiente();
-        if (!sig) return;
+        if (!sig) { this._agendarRechazos(); return; }
         const {clave, texto} = sig;
         if (this._retryId) { GLib.source_remove(this._retryId); this._retryId = 0; }
         const gen = this._gen;
         const efectivos = this._efectivos();
         this._enviando = true;
-        this._orden(texto, (ok, desconocida) => {
+        this._orden(texto, (ok, desconocida, rechazada) => {
             this._enviando = false;
             if (this._parado) return;
             if (gen !== this._gen) { this._bombear(0); return; } // el motor se reinició: reenviar
@@ -304,6 +319,7 @@ class Motor {
             if (ok) {
                 if (clave === 'T') {
                     this._tamanosMotor = [...efectivos];
+                    this._rechazos.clear(); // lienzos nuevos: lo rechazado puede aceptarse ya
                     // Los lienzos redimensionados o nuevos pierden la región (y pausa propia): reenviar.
                     for (const k of [...this._enviado.keys()]) if (k[0] !== 'g') this._enviado.delete(k);
                 } else {
@@ -311,7 +327,18 @@ class Motor {
                     if (clave[0] === 'v' && textoOrden(clave, this._deseado, this._ctx()) === texto)
                         this._avisarVisible(Number(clave.slice(1)));
                 }
+                this._rechazos.delete(clave);
                 this._bombear(0); // por si cambió algo mientras tanto
+                return;
+            }
+            if (rechazada && clave !== 'T') {
+                // `error` del motor (p. ej. el lienzo `i` aún no existe, o no se pudo crear): solo esta
+                // clave espera; las demás siguen enviándose.
+                const r = this._rechazos.get(clave);
+                const veces = (r && r.texto === texto ? r.n : 0) + 1;
+                const hasta = veces >= MAX_RECHAZOS ? Infinity : GLib.get_monotonic_time() / 1000 + REINTENTO_RECHAZO_MS;
+                this._rechazos.set(clave, {texto, n: veces, hasta});
+                this._bombear(0);
                 return;
             }
             if (n === MAX_REINTENTOS_SOCKET)
@@ -323,6 +350,23 @@ class Motor {
                 this._bombear(Math.min(n + 1, MAX_REINTENTOS_SOCKET + 1));
                 return GLib.SOURCE_REMOVE;
             });
+        });
+    }
+
+    // Si solo quedan claves rechazadas, reintenta la más próxima cuando venza su espera.
+    _agendarRechazos() {
+        if (this._retryId) return;
+        const ahora = GLib.get_monotonic_time() / 1000;
+        let min = Infinity;
+        for (const [clave, r] of this._rechazos) {
+            const texto = textoOrden(clave, this._deseado, this._ctx());
+            if (texto === r.texto && this._enviado.get(clave) !== texto && r.hasta !== Infinity) min = Math.min(min, r.hasta);
+        }
+        if (min === Infinity) return;
+        this._retryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.max(50, Math.ceil(min - ahora)), () => {
+            this._retryId = 0;
+            this._bombear(0);
+            return GLib.SOURCE_REMOVE;
         });
     }
 
@@ -361,13 +405,13 @@ class Motor {
         this._activas.add(activa);
         let hecho = false;
         let conn = null;
-        const fin = (ok, desconocida = false) => {
+        const fin = (ok, desconocida = false, rechazada = false) => {
             if (hecho) return;
             hecho = true;
             if (activa.timeoutId) { GLib.source_remove(activa.timeoutId); activa.timeoutId = 0; }
             this._activas.delete(activa);
             if (conn) { try { conn.close(null); } catch (_e) { /* ya cerrada */ } }
-            cb(ok, desconocida);
+            cb(ok, desconocida, rechazada);
         };
         // Si el motor no contesta en 2 s se cancela y se reintenta según la política normal.
         activa.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ENVIO_TIMEOUT_MS, () => {
@@ -396,7 +440,7 @@ class Motor {
                     inp.read_line_async(GLib.PRIORITY_DEFAULT, cancel, (i, r3) => {
                         try {
                             const [linea] = i.read_line_finish_utf8(r3);
-                            fin(linea === 'ok', linea === 'orden desconocida'); // `error` o cierre sin respuesta: fallo, se reintenta
+                            fin(linea === 'ok', linea === 'orden desconocida', linea === 'error'); // `error`: el motor aún no puede (clave aparte); cierre sin respuesta: fallo de socket, se reintenta
                         } catch (_e) {
                             fin(false);
                         }
@@ -647,8 +691,7 @@ class Pausa {
         const clave = `${g}|${mon.join(',')}`;
         if (clave === this._ultimo) return;
         this._ultimo = clave;
-        this._motor.fijarPausa(g);
-        mon.forEach((p, i) => this._motor.fijarPausaMonitor(i, p));
+        this._motor.fijarPausas(g, mon); // todo el estado deseado y un solo bombeo
     }
 
     recalcular() {

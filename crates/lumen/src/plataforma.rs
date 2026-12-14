@@ -13,9 +13,6 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, HDC, HMONITOR, MONITORINFO,
 };
-
-/// `MONITORINFO::dwFlags`: monitor principal (no la exporta windows-sys).
-const MONITORINFOF_PRIMARY: u32 = 1;
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -32,6 +29,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
+
+/// `MONITORINFO::dwFlags`: monitor principal (no la exporta windows-sys).
+const MONITORINFOF_PRIMARY: u32 = 1;
 
 fn ancho(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()

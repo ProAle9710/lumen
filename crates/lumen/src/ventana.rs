@@ -57,6 +57,9 @@ struct Lienzo {
     zonas: Option<Vec<RectMonitor>>,
     /// Pausa propia (`pausa <i>`), además de la global.
     pausado: bool,
+    /// Pudo perder rotaciones (se reanudó bajo pausa global): al `sigue` global se
+    /// realinea con un lienzo activo.
+    desfasado: bool,
     /// Hay que ejecutar un tick ya (primer cuadro, resize, redibujo, `sigue`).
     pendiente: bool,
     /// El próximo cuadro repinta el marco actual sin avanzar la simulación.
@@ -363,11 +366,15 @@ impl App {
         }
     }
 
-    /// Los avisos se imprimen una vez (los de lienzo 0); los demás son repetidos.
+    /// Los avisos se imprimen una vez (los del primer lienzo que tenga); los de los
+    /// demás son repetidos y se descartan.
     fn volcar_avisos(&mut self) {
-        for (i, l) in self.lienzos.iter_mut().enumerate() {
-            for a in l.rotador.avisos() {
-                if i == 0 {
+        let mut hechos = false;
+        for l in &mut self.lienzos {
+            let avisos = l.rotador.avisos();
+            if !hechos && !avisos.is_empty() {
+                hechos = true;
+                for a in avisos {
                     eprintln!("lumen: {a}");
                 }
             }
@@ -630,8 +637,11 @@ impl App {
             t,
             self.semilla,
         );
-        if let Some(par) = self.lienzos.first() {
-            rotador.sincronizar_con(&par.rotador, false, t);
+        // Referencia de sincronía: un lienzo activo (no en pausa propia), si no el 0.
+        if let Some(par) =
+            referencia(&self.lienzos, None).or((!self.lienzos.is_empty()).then_some(0))
+        {
+            rotador.sincronizar_con(&self.lienzos[par].rotador, false, t);
         }
         Ok(Lienzo {
             ventana,
@@ -640,6 +650,7 @@ impl App {
             monitor,
             zonas: None,
             pausado: false,
+            desfasado: false,
             pendiente: true,
             solo_repintar: false,
             reuso: Reuso::default(),
@@ -686,10 +697,15 @@ impl App {
 
     /// Reconfigura la lista completa de monitores. Los lienzos que conservan
     /// índice y tamaño no se tocan.
+    /// Contrato con la extensión: los lienzos conservados pierden región visible y
+    /// pausa propia (ver `control.rs`); la extensión las reenvía.
     fn fijar_monitores(&mut self, el: &ActiveEventLoop, tamanos: Vec<(u32, u32)>) {
         self.lienzos.truncate(tamanos.len());
+        self.publicar_listos();
+        let t = self.tiempo();
         for (i, &(w, h)) in tamanos.iter().enumerate().take(self.lienzos.len()) {
             self.fijar_tamano(i, w, h);
+            self.restablecer(i, t);
         }
         self.anadir_lienzos(el, &tamanos);
     }
@@ -705,7 +721,10 @@ impl App {
         );
         let tamanos: Vec<(u32, u32)> = mons.iter().map(|r| r.tamano()).collect();
         self.lienzos.truncate(tamanos.len());
+        self.publicar_listos();
+        let t = self.tiempo();
         for (i, &(w, h)) in tamanos.iter().enumerate().take(self.lienzos.len()) {
+            self.restablecer(i, t);
             if self.lienzos[i].monitor != (w, h) {
                 self.fijar_tamano(i, w, h);
             } else if viejos.get(i) != self.win.origenes.get(i)
@@ -718,24 +737,19 @@ impl App {
         self.anadir_lienzos(el, &tamanos);
     }
 
-    /// Reanuda el lienzo `i`; si se perdió rotaciones mientras estaba parado,
-    /// se alinea con otro lienzo activo con un fundido desde su último cuadro.
+    /// Reanuda el lienzo `i` (ya sin pausa propia); ver `reanudar_lienzo`.
     fn reanudar(&mut self, i: usize, t: f64) {
-        if self.pausado {
-            return; // todos pararon a la vez: siguen alineados
+        reanudar_lienzo(&mut self.lienzos, self.pausado, i, t);
+    }
+
+    /// Estado que se pierde tras `monitores`/`tamano` en el lienzo `i`: región
+    /// visible y pausa propia (si estaba en pausa se reanuda y se re-sincroniza).
+    fn restablecer(&mut self, i: usize, t: f64) {
+        restablecer_lienzo(&mut self.lienzos, self.pausado, i, t);
+        if let Some(l) = self.lienzos.get_mut(i) {
+            l.zonas = None;
+            l.pendiente = true;
         }
-        let Some(par) = (0..self.lienzos.len()).find(|&j| j != i && !self.lienzos[j].pausado)
-        else {
-            return;
-        };
-        let (a, b) = if i < par {
-            let (x, y) = self.lienzos.split_at_mut(par);
-            (&mut x[i], &y[0])
-        } else {
-            let (x, y) = self.lienzos.split_at_mut(i);
-            (&mut y[0], &x[par])
-        };
-        a.rotador.sincronizar_con(&b.rotador, true, t);
     }
 
     /// Explorer se reinició (o la ventana murió): se suelta ventana y superficie del
@@ -760,10 +774,12 @@ impl App {
                 l.solo_repintar = true;
                 l.pendiente = true;
             }
-            Err(e) => {
+            Err(e) if i == 0 => {
                 self.error = Some(e);
                 el.exit();
             }
+            // Un monitor secundario sin ventana no tumba la app (como en `anadir_lienzos`).
+            Err(e) => eprintln!("lumen: monitor {i}: {e}"),
         }
     }
 
@@ -826,6 +842,8 @@ impl ApplicationHandler<Evento> for App {
             Evento::Orden(Orden::Pausa) => self.pausado = true,
             Evento::Orden(Orden::Sigue) => {
                 self.pausado = false;
+                let t = self.tiempo();
+                sigue_global(&mut self.lienzos, t);
                 self.marcar_pendiente();
             }
             Evento::Orden(Orden::PausaEn(i)) => {
@@ -1010,6 +1028,8 @@ impl App {
             return;
         }
         self.fijar_tamano(i, w, h);
+        let t = self.tiempo();
+        self.restablecer(i, t);
     }
 
     fn visible_orden(&mut self, i: usize, zonas: Option<Vec<RectMonitor>>) {
@@ -1183,9 +1203,198 @@ pub fn ejecutar(monitores: Option<Vec<(u32, u32)>>) -> Result<(), String> {
     app.error.map_or(Ok(()), Err)
 }
 
+/// Lo que la lógica de sincronía necesita de un lienzo (separado para probarla sin ventanas).
+trait Sinc {
+    fn rotador(&self) -> &Rotador;
+    fn rotador_mut(&mut self) -> &mut Rotador;
+    fn pausado(&self) -> bool;
+    fn fijar_pausado(&mut self, p: bool);
+    fn desfasado(&self) -> bool;
+    fn fijar_desfasado(&mut self, d: bool);
+}
+
+impl Sinc for Lienzo {
+    fn rotador(&self) -> &Rotador {
+        &self.rotador
+    }
+    fn rotador_mut(&mut self) -> &mut Rotador {
+        &mut self.rotador
+    }
+    fn pausado(&self) -> bool {
+        self.pausado
+    }
+    fn fijar_pausado(&mut self, p: bool) {
+        self.pausado = p;
+    }
+    fn desfasado(&self) -> bool {
+        self.desfasado
+    }
+    fn fijar_desfasado(&mut self, d: bool) {
+        self.desfasado = d;
+    }
+}
+
+/// Lienzo de referencia de sincronía (distinto de `excluir`): activo (sin pausa
+/// propia) y, si se puede, no desfasado.
+fn referencia<L: Sinc>(ls: &[L], excluir: Option<usize>) -> Option<usize> {
+    let vale = |j: &usize| Some(*j) != excluir && !ls[*j].pausado();
+    (0..ls.len())
+        .find(|j| vale(j) && !ls[*j].desfasado())
+        .or_else(|| (0..ls.len()).find(vale))
+}
+
+/// Reanuda el lienzo `i` (su `pausado` ya es `false`). Con pausa global no puede
+/// alinearse aún: queda `desfasado` hasta el `sigue` global. Si no, se alinea con la
+/// referencia mediante un fundido desde su último cuadro (sin salto visible).
+fn reanudar_lienzo<L: Sinc>(ls: &mut [L], global: bool, i: usize, t: f64) {
+    if global {
+        ls[i].fijar_desfasado(true);
+        return;
+    }
+    if let Some(par) = referencia(ls, Some(i)) {
+        let (a, b) = if i < par {
+            let (x, y) = ls.split_at_mut(par);
+            (&mut x[i], &y[0])
+        } else {
+            let (x, y) = ls.split_at_mut(i);
+            (&mut y[0], &x[par])
+        };
+        a.rotador_mut().sincronizar_con(b.rotador(), true, t);
+    }
+    ls[i].fijar_desfasado(false);
+}
+
+/// `sigue` global: realinea los lienzos desfasados que ya no tienen pausa propia.
+fn sigue_global<L: Sinc>(ls: &mut [L], t: f64) {
+    for i in 0..ls.len() {
+        if ls[i].desfasado() && !ls[i].pausado() {
+            reanudar_lienzo(ls, false, i, t);
+        }
+    }
+}
+
+/// Tras `monitores`/`tamano`: el lienzo `i` pierde región visible y pausa propia.
+fn restablecer_lienzo<L: Sinc>(ls: &mut [L], global: bool, i: usize, t: f64) {
+    let Some(l) = ls.get_mut(i) else {
+        return;
+    };
+    l.rotador_mut().fijar_visible(None);
+    if l.pausado() {
+        l.fijar_pausado(false);
+        reanudar_lienzo(ls, global, i, t);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lienzo sin ventana para probar la sincronía.
+    struct Falso {
+        rot: Rotador,
+        pausado: bool,
+        desfasado: bool,
+    }
+
+    impl Sinc for Falso {
+        fn rotador(&self) -> &Rotador {
+            &self.rot
+        }
+        fn rotador_mut(&mut self) -> &mut Rotador {
+            &mut self.rot
+        }
+        fn pausado(&self) -> bool {
+            self.pausado
+        }
+        fn fijar_pausado(&mut self, p: bool) {
+            self.pausado = p;
+        }
+        fn desfasado(&self) -> bool {
+            self.desfasado
+        }
+        fn fijar_desfasado(&mut self, d: bool) {
+            self.desfasado = d;
+        }
+    }
+
+    fn par() -> (tempfile::TempDir, Vec<Falso>) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("a.toml"),
+            "nombre = \"A\"\nfondo = \"#102030\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join("b.toml"),
+            "nombre = \"B\"\nfondo = \"#403020\"\n",
+        )
+        .unwrap();
+        let cfg = Config {
+            carpeta: d.path().to_path_buf(),
+            rotar_cada: 1,
+            fps_max: 10,
+            ..Config::default()
+        };
+        let ls = (0..2)
+            .map(|_| Falso {
+                rot: Rotador::new(d.path(), &cfg, 64, 48, 0.0, 9),
+                pausado: false,
+                desfasado: false,
+            })
+            .collect();
+        (d, ls)
+    }
+
+    #[test]
+    fn restablecer_reanuda_y_resincroniza() {
+        let (_d, mut ls) = par();
+        for l in &mut ls {
+            l.rot.tick(0.0);
+        }
+        // El lienzo 0 queda en pausa propia mientras el 1 rota (2 -> 1 monitores en la extensión).
+        ls[0].pausado = true;
+        for t in [60.0, 61.0, 62.0] {
+            ls[1].rot.tick(t);
+        }
+        assert_ne!(ls[0].rot.firma_escena(), ls[1].rot.firma_escena());
+        restablecer_lienzo(&mut ls, false, 0, 62.0);
+        assert!(!ls[0].pausado);
+        ls[0].rot.tick(62.0);
+        assert_eq!(ls[0].rot.firma_escena(), ls[1].rot.firma_escena());
+    }
+
+    #[test]
+    fn pausa_propia_global_y_sigue_realinean() {
+        let (_d, mut ls) = par();
+        for l in &mut ls {
+            l.rot.tick(0.0);
+        }
+        // `pausa 1`; el 0 rota; `pausa` global; `sigue 1`; `sigue`.
+        ls[1].pausado = true;
+        for t in [60.0, 61.0, 62.0] {
+            ls[0].rot.tick(t);
+        }
+        ls[1].pausado = false;
+        reanudar_lienzo(&mut ls, true, 1, 70.0);
+        assert!(ls[1].desfasado);
+        assert_ne!(ls[0].rot.firma_escena(), ls[1].rot.firma_escena());
+        sigue_global(&mut ls, 80.0);
+        assert!(!ls[1].desfasado);
+        ls[1].rot.tick(80.0);
+        assert_eq!(ls[0].rot.firma_escena(), ls[1].rot.firma_escena());
+        // Acabado el fundido, ambos comparten calendario de rotación.
+        ls[1].rot.tick(82.0);
+        assert_eq!(ls[0].rot.proximo_tick(82.0), ls[1].rot.proximo_tick(82.0));
+    }
+
+    #[test]
+    fn referencia_evita_lienzos_en_pausa() {
+        let (_d, mut ls) = par();
+        assert_eq!(referencia(&ls, None), Some(0));
+        ls[0].pausado = true;
+        assert_eq!(referencia(&ls, None), Some(1));
+        assert_eq!(referencia(&ls, Some(1)), None);
+    }
 
     #[test]
     fn rects_monitor_a_buffer() {

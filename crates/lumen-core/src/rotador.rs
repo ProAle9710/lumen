@@ -248,7 +248,15 @@ impl Rotador {
             && self.lista.len() > 1
             && self.proxima_rot.is_some_and(|r| r <= t)
         {
+            // Rotación automática: la siguiente se cuenta desde el instante previsto
+            // (no desde `t`), para que un lienzo que esperó un fundido no se desfase.
+            let previsto = self.proxima_rot;
             self.siguiente(t);
+            if let (Some(p), true) = (previsto, self.rotar_cada > 0) {
+                let per = self.rotar_cada as f64 * 60.0;
+                let k = ((t - p) / per).floor() + 1.0;
+                self.proxima_rot = Some(p + k * per);
+            }
         }
         let total = Rect {
             x: 0,
@@ -559,6 +567,27 @@ mod tests {
             assert_eq!(a.fundido().map(|f| f.1), b.fundido().map(|f| f.1), "t={t}");
             assert_eq!(a.proximo_tick(t), b.proximo_tick(t), "t={t}");
         }
+    }
+
+    #[test]
+    fn rotacion_automatica_mantiene_calendario_tras_un_fundido() {
+        let d = dos();
+        let c = cfg(d.path(), 1);
+        let mut a = Rotador::new(d.path(), &c, 64, 48, 0.0, 9);
+        let mut b = Rotador::new(d.path(), &c, 64, 48, 0.0, 9);
+        a.tick(0.0);
+        b.tick(0.0);
+        // `b` está fundiendo justo cuando toca rotar (proxima_rot = 60).
+        b.siguiente(59.5);
+        b.sincronizar_con(&a, true, 59.5);
+        assert!(b.en_fundido());
+        for t in [60.0, 60.5, 61.0, 61.6, 62.0] {
+            a.tick(t);
+            b.tick(t);
+        }
+        assert_eq!(a.firma_escena(), b.firma_escena());
+        assert_eq!(a.proxima_rot, Some(120.0));
+        assert_eq!(b.proxima_rot, Some(120.0));
     }
 
     #[test]

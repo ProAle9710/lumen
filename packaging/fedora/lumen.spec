@@ -70,6 +70,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lumen.desktop
 - Escenas nuevas: velero, ciudad y tormenta (17 en total)
 - Faro: deslumbramiento gradual cuando el haz apunta al espectador
 - Escena laberinto retirada
+- Fondo animado en todos los monitores (GNOME y Windows), misma escena sincronizada y pausa por monitor
 
 * Mon Dec 14 2026 Lumen <noreply@github.com> - 0.2.1-1
 - Colección de 15 escenas ASCII 3D (nudo, saturno, medusas, newton, faro y aurora nuevas)
