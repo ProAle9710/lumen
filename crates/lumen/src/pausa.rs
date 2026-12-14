@@ -60,8 +60,9 @@ impl Estado {
                 let ahora = plataforma::monitores();
                 if !ahora.is_empty() && ahora != mons {
                     mons = ahora.clone();
-                    // Los lienzos que conservan índice mantienen su pausa propia.
-                    ultimas.resize(mons.len(), false);
+                    // `restablecer` quita la pausa propia de todos los lienzos conservados:
+                    // se olvida lo enviado para reenviar `PausaEn` de los tapados.
+                    reiniciar_ultimas(&mut ultimas, mons.len());
                     if !enviar(Orden::MonitoresRects(ahora)) {
                         return;
                     }
@@ -274,4 +275,24 @@ fn ventanas_visibles() -> Vec<VentanaV> {
     // SAFETY: `v` vive hasta que EnumWindows (síncrono) termina.
     unsafe { EnumWindows(Some(recoger), &mut v as *mut Vec<VentanaV> as LPARAM) };
     v
+}
+
+/// Tras cambiar la lista de monitores: olvida la pausa propia enviada y ajusta la longitud.
+fn reiniciar_ultimas(ultimas: &mut Vec<bool>, n: usize) {
+    ultimas.fill(false);
+    ultimas.resize(n, false);
+}
+
+#[cfg(test)]
+mod tests_ultimas {
+    use super::reiniciar_ultimas;
+
+    #[test]
+    fn cambio_de_monitores_olvida_pausas_enviadas() {
+        let mut u = vec![true, false];
+        reiniciar_ultimas(&mut u, 3);
+        assert_eq!(u, vec![false; 3]);
+        reiniciar_ultimas(&mut u, 1);
+        assert_eq!(u, vec![false]);
+    }
 }

@@ -695,8 +695,8 @@ impl App {
         self.aplicar_tamano(i);
     }
 
-    /// Reconfigura la lista completa de monitores. Los lienzos que conservan
-    /// índice y tamaño no se tocan.
+    /// Reconfigura la lista completa de monitores. Los lienzos conservados se
+    /// restablecen (`restablecer`), aunque conserven índice y tamaño.
     /// Contrato con la extensión: los lienzos conservados pierden región visible y
     /// pausa propia (ver `control.rs`); la extensión las reenvía.
     fn fijar_monitores(&mut self, el: &ActiveEventLoop, tamanos: Vec<(u32, u32)>) {
@@ -711,8 +711,9 @@ impl App {
     }
 
     /// Windows: reconfigura los monitores con sus rects en pantalla virtual. Igual
-    /// que `fijar_monitores`: los lienzos que conservan índice y tamaño no se
-    /// reinician (solo se recolocan si cambió su origen).
+    /// que `fijar_monitores`: los lienzos conservados se restablecen (pierden región
+    /// y pausa propia; el motor y el tamaño no se reinician si no cambiaron) y solo
+    /// se recolocan si cambió su origen.
     #[cfg(windows)]
     fn fijar_monitores_rects(&mut self, el: &ActiveEventLoop, mons: Vec<crate::monitores::RectV>) {
         let viejos = std::mem::replace(

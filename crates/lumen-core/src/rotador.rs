@@ -248,14 +248,17 @@ impl Rotador {
             && self.lista.len() > 1
             && self.proxima_rot.is_some_and(|r| r <= t)
         {
-            // Rotación automática: la siguiente se cuenta desde el instante previsto
-            // (no desde `t`), para que un lienzo que esperó un fundido no se desfase.
+            // Rotación automática: si el retraso es pequeño (p. ej. esperó un fundido), la
+            // siguiente se cuenta desde el instante previsto para no desfasarse; tras un
+            // retraso grande (pausa larga) vale la de `siguiente` (t + per), que no puede
+            // caer dentro del fundido.
             let previsto = self.proxima_rot;
             self.siguiente(t);
             if let (Some(p), true) = (previsto, self.rotar_cada > 0) {
                 let per = self.rotar_cada as f64 * 60.0;
-                let k = ((t - p) / per).floor() + 1.0;
-                self.proxima_rot = Some(p + k * per);
+                if t - p < per.min(2.0 * FUNDIDO_S) {
+                    self.proxima_rot = Some(p + per);
+                }
             }
         }
         let total = Rect {
@@ -588,6 +591,17 @@ mod tests {
         assert_eq!(a.firma_escena(), b.firma_escena());
         assert_eq!(a.proxima_rot, Some(120.0));
         assert_eq!(b.proxima_rot, Some(120.0));
+    }
+
+    #[test]
+    fn rotacion_automatica_tras_retraso_grande_cuenta_desde_t() {
+        let d = dos();
+        let c = cfg(d.path(), 1);
+        let mut a = Rotador::new(d.path(), &c, 64, 48, 0.0, 9);
+        a.tick(0.0);
+        // Pausa larga: el primer tick llega mucho después de lo previsto (60).
+        a.tick(100.0);
+        assert_eq!(a.proxima_rot, Some(160.0));
     }
 
     #[test]

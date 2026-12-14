@@ -338,6 +338,8 @@ class Motor {
                 const veces = (r && r.texto === texto ? r.n : 0) + 1;
                 const hasta = veces >= MAX_RECHAZOS ? Infinity : GLib.get_monotonic_time() / 1000 + REINTENTO_RECHAZO_MS;
                 this._rechazos.set(clave, {texto, n: veces, hasta});
+                if (veces === MAX_RECHAZOS)
+                    console.warn(`Lumen: el motor rechaza la orden '${texto}' para la clave '${clave}'; dejo de reintentarla`);
                 this._bombear(0);
                 return;
             }
