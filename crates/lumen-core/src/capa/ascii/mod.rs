@@ -38,6 +38,7 @@ mod reaccion;
 mod saturno;
 mod solidos;
 mod toro;
+mod velero;
 mod vida;
 
 /// Niveles de brillo (1..=NIVELES; 0 = celda vacía).
@@ -143,6 +144,7 @@ fn claves(modo: &str) -> Option<&'static [&'static str]> {
         "saturno" => saturno::CLAVES,
         "medusas" => medusas::CLAVES,
         "faro" => faro::CLAVES,
+        "velero" => velero::CLAVES,
         "aurora" => aurora::CLAVES,
         "newton" => newton::CLAVES,
         "solidos" => solidos::CLAVES,
@@ -174,6 +176,7 @@ fn constructor(modo: &str) -> Option<Constructor> {
         "saturno" => saturno::nuevo,
         "medusas" => medusas::nuevo,
         "faro" => faro::nuevo,
+        "velero" => velero::nuevo,
         "aurora" => aurora::nuevo,
         "newton" => newton::nuevo,
         "solidos" => solidos::nuevo,
