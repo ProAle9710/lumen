@@ -1141,8 +1141,11 @@ pub fn ejecutar(monitores: Option<Vec<(u32, u32)>>) -> Result<(), String> {
     let proxy_app = proxy;
     // Ventana top-level oculta para que el instalador/sesión puedan pedir el cierre.
     #[cfg(windows)]
-    crate::plataforma::ventana_cierre(move || {
-        let _ = proxy_cierre.send_event(Evento::Salir);
+    crate::plataforma::ventana_cierre(move |m| {
+        let _ = proxy_cierre.send_event(match m {
+            crate::plataforma::Mensaje::Salir => Evento::Salir,
+            crate::plataforma::Mensaje::Siguiente => Evento::Orden(Orden::Siguiente),
+        });
     });
 
     let vigilante = {

@@ -27,6 +27,7 @@
       <ComponentGroupRef Id="Escenas" />
       <ComponentRef Id="AccesoDirecto" />
       <ComponentRef Id="InicioAutomatico" />
+      <ComponentRef Id="MenuEscritorio" />
     </Feature>
 
     <ComponentGroup Id="Binario" Directory="INSTALLFOLDER">
@@ -51,6 +52,18 @@
       <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
                      Name="Lumen" Type="string" Value="&quot;[INSTALLFOLDER]lumen.exe&quot;"
                      KeyPath="yes" />
+    </Component>
+
+    <!-- Clic derecho en el escritorio: «Siguiente fondo (Lumen)». En Windows 11 sale en
+         «Mostrar más opciones» (el menú nuevo exige paquete MSIX + IExplorerCommand). -->
+    <Component Id="MenuEscritorio" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKLM" Key="Software\Classes\DesktopBackground\Shell\LumenSiguiente">
+        <RegistryValue Name="MUIVerb" Type="string" Value="Siguiente fondo (Lumen)" KeyPath="yes" />
+        <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]lumen.exe&quot;,0" />
+        <RegistryValue Name="Position" Type="string" Value="Bottom" />
+        <RegistryValue Key="command" Type="string"
+                       Value="&quot;[INSTALLFOLDER]lumen.exe&quot; siguiente" />
+      </RegistryKey>
     </Component>
 
     <!-- Lanzar la app al terminar la instalación, en la UI y sin elevar (no en modo silencioso) -->

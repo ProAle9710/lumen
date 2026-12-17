@@ -19,10 +19,10 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, EnumWindows, FindWindowExW, FindWindowW, GetParent,
-    GetWindowLongPtrW, IsWindow, RegisterClassExW, SendMessageTimeoutW, SetParent,
+    GetWindowLongPtrW, IsWindow, PostMessageW, RegisterClassExW, SendMessageTimeoutW, SetParent,
     SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, CW_USEDEFAULT, GWL_EXSTYLE, GWL_STYLE,
     HWND_TOP, SMTO_NORMAL, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNORMAL, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
     WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
     WS_SYSMENU, WS_THICKFRAME,
@@ -322,16 +322,31 @@ pub fn iniciar_registro() {
     std::panic::set_hook(Box::new(|info| eprintln!("lumen: PÁNICO: {info}")));
 }
 
-type Cierre = Box<dyn Fn() + Send + 'static>;
+type Cierre = Box<dyn Fn(Mensaje) + Send + 'static>;
 static CIERRE: OnceLock<Mutex<Cierre>> = OnceLock::new();
 
+/// Mensaje que `lumen.exe siguiente` (menú del escritorio) envía a la instancia en marcha.
+const WM_SIGUIENTE: u32 = WM_APP + 1;
+const CLASE_CIERRE: &str = "LumenCierre";
+
+/// Lo que la ventana oculta pide al bucle.
+pub enum Mensaje {
+    Salir,
+    Siguiente,
+}
+
 unsafe extern "system" fn proc_cierre(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let pedir_salida = || {
-        if let Some(c) = CIERRE.get().and_then(|m| m.lock().ok()) {
-            c();
+    let avisar = |m: Mensaje| {
+        if let Some(c) = CIERRE.get().and_then(|c| c.lock().ok()) {
+            c(m);
         }
     };
+    let pedir_salida = || avisar(Mensaje::Salir);
     match msg {
+        WM_SIGUIENTE => {
+            avisar(Mensaje::Siguiente);
+            0
+        }
         WM_CLOSE => {
             pedir_salida();
             0
@@ -349,12 +364,13 @@ unsafe extern "system" fn proc_cierre(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 /// Ventana top-level oculta "Lumen" que recibe WM_CLOSE / fin de sesión (p. ej.
-/// desde el instalador) y llama a `salir`. Debe crearse en el hilo del bucle.
-pub fn ventana_cierre(salir: impl Fn() + Send + 'static) {
-    if CIERRE.set(Mutex::new(Box::new(salir))).is_err() {
+/// desde el instalador) y `WM_SIGUIENTE`, y se los pasa a `avisar`. Debe crearse
+/// en el hilo del bucle.
+pub fn ventana_cierre(avisar: impl Fn(Mensaje) + Send + 'static) {
+    if CIERRE.set(Mutex::new(Box::new(avisar))).is_err() {
         return;
     }
-    let clase = ancho("LumenCierre");
+    let clase = ancho(CLASE_CIERRE);
     let titulo = ancho("Lumen");
     // SAFETY: estructura inicializada con cbSize; cadenas con NUL; procedimiento válido.
     unsafe {
@@ -392,4 +408,20 @@ pub fn ventana_cierre(salir: impl Fn() + Send + 'static) {
             );
         }
     }
+}
+
+/// `lumen.exe siguiente`: pide la siguiente escena a la instancia en marcha.
+pub fn pedir_siguiente() -> Result<(), String> {
+    let clase = ancho(CLASE_CIERRE);
+    // SAFETY: cadena con NUL; PostMessageW acepta cualquier HWND y no bloquea.
+    unsafe {
+        let h = FindWindowW(clase.as_ptr(), null());
+        if h.is_null() {
+            return Err("Lumen no está en ejecución".into());
+        }
+        if PostMessageW(h, WM_SIGUIENTE, 0, 0) == 0 {
+            return Err(format!("no se pudo avisar a Lumen ({})", GetLastError()));
+        }
+    }
+    Ok(())
 }

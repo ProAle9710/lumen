@@ -43,6 +43,14 @@ fn main() {
     #[cfg(windows)]
     plataforma::iniciar_registro();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.len() == 1 && args[0] == "siguiente" {
+        if let Err(e) = plataforma::pedir_siguiente() {
+            eprintln!("lumen: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let res = if args.first().map(String::as_str) == Some("render") {
         render_cli::ejecutar(&args[1..])
     } else if args.is_empty() || args[0] == "--monitor" {

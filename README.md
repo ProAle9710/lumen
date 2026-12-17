@@ -39,6 +39,8 @@ El RPM instala la extensión completa (`extension.js`, `monitores.js` y el resto
 
 Descarga el MSI desde [Releases](https://github.com/ProAle9710/lumen/releases) y ejecútalo. El instalador no está firmado, así que SmartScreen mostrará un aviso: pulsa «Más información» y «Ejecutar de todas formas».
 
+Al hacer clic derecho en el escritorio aparece «Siguiente fondo (Lumen)», que pasa a la siguiente escena (en Windows 11, dentro de «Mostrar más opciones»). También se puede lanzar a mano con `lumen.exe siguiente`.
+
 ## Configuración
 
 Lumen lee `~/.config/lumen/config.toml`. Todas las claves son opcionales:
