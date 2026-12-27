@@ -65,6 +65,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lumen.desktop
 %{_datadir}/applications/lumen.desktop
 
 %changelog
+* Sun Dec 27 2026 Lumen <noreply@github.com> - 1.2.0-1
+- Todas las escenas al doble de resolución
+
 * Mon Dec 14 2026 Lumen <noreply@github.com> - 1.0.0-1
 - Primera versión estable: 17 escenas, varios monitores (GNOME y Windows), faro como primera escena
 
