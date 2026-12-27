@@ -41,12 +41,16 @@ impl Generador for Plasma {
         let rx = cols as f64 * (0.5 + 0.25 * (ph * 0.37).sin());
         let ry = filas as f64 * (0.5 + 0.25 * (ph * 0.29 + 1.0).cos());
         let k = 1.0 / self.escala;
+        // Ondas que solo dependen de la columna o de la diagonal: una vez por tick.
+        let onda_x: Vec<f64> = (0..cols).map(|x| (x as f64 * k + ph).sin()).collect();
+        let onda_xy: Vec<f64> = (0..cols + filas)
+            .map(|s| (s as f64 * k * 0.7 + ph * 1.3).sin())
+            .collect();
         for fy in 0..filas {
+            let b = (fy as f64 * k * 1.3 - ph * 0.8).sin();
             for fx in 0..cols {
                 let (x, y) = (fx as f64, fy as f64);
-                let a = (x * k + ph).sin();
-                let b = (y * k * 1.3 - ph * 0.8).sin();
-                let c = ((x + y) * k * 0.7 + ph * 1.3).sin();
+                let (a, c) = (onda_x[fx as usize], onda_xy[(fx + fy) as usize]);
                 let d = (((x - rx).powi(2) + (y - ry).powi(2)).sqrt() * k * 1.1 - ph * 1.1).sin();
                 let v = ((a + b + c + d) * 0.125 + 0.5).clamp(0.0, 1.0);
                 if v < self.umbral {

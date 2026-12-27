@@ -234,6 +234,15 @@ fn presentar(
         }
         None => false,
     });
+    // Lo sucio de este cuadro y del anterior suele solaparse: unirlo evita
+    // convertir dos veces los mismos píxeles (salvo que la unión ocupe más).
+    let area = |v: &[Rect]| v.iter().map(|r| r.w as u64 * r.h as u64).sum::<u64>();
+    if zonas.len() > 1 {
+        let unidas = lumen_core::fusionar(zonas.clone(), lumen_core::motor::MAX_RECTS_TICK);
+        if area(&unidas) < area(zonas) {
+            *zonas = unidas;
+        }
+    }
     let datos = marco.data();
     for r in zonas.iter() {
         for fila in r.y as usize..(r.y as u32 + r.h) as usize {

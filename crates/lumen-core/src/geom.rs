@@ -95,12 +95,12 @@ fn unir_tocados(rects: Vec<Rect>) -> Vec<Rect> {
     }
 }
 
-/// Une rects solapados o adyacentes; si quedan más de `max`, agrupa por celdas
-/// de una rejilla hasta ≤ `max`. El resultado cubre todo píxel de la entrada.
+/// Une rects solapados o adyacentes; si quedan más de `max`, agrupa por baldosas
+/// de una rejilla (≤ `max`). El resultado cubre todo píxel de la entrada.
 pub fn fusionar(rects: Vec<Rect>, max: usize) -> Vec<Rect> {
     let max = max.max(1);
     // Con muchos rects, la pasada O(n²) sale cara: ir directo a la rejilla.
-    let mut v = if rects.len() > 256 {
+    let v: Vec<Rect> = if rects.len() > 256 {
         rects.into_iter().filter(|r| r.w > 0 && r.h > 0).collect()
     } else {
         unir_tocados(rects)
@@ -108,30 +108,50 @@ pub fn fusionar(rects: Vec<Rect>, max: usize) -> Vec<Rect> {
     if v.len() <= max {
         return v;
     }
+    // Rejilla de n×n baldosas: cada una guarda la caja de lo que le toca. Cada
+    // rect se reparte entre las baldosas que pisa; unirlo entero encadenaría
+    // cajas vecinas hasta repintar casi toda la pantalla.
     let caja = v.iter().skip(1).fold(v[0], |a, r| a.union(r));
-    let mut n = (max as f64).sqrt().floor() as u64;
-    n = n.max(1);
-    loop {
-        let celda_w = (caja.w as u64).div_ceil(n).max(1);
-        let celda_h = (caja.h as u64).div_ceil(n).max(1);
-        let mut celdas: Vec<Option<Rect>> = vec![None; (n * n) as usize];
-        for r in &v {
-            let cx = (r.x as i64 - caja.x as i64) as u64 + r.w as u64 / 2;
-            let cy = (r.y as i64 - caja.y as i64) as u64 + r.h as u64 / 2;
-            let ix = (cx / celda_w).min(n - 1);
-            let iy = (cy / celda_h).min(n - 1);
-            let c = &mut celdas[(iy * n + ix) as usize];
-            *c = Some(match c {
-                Some(a) => a.union(r),
-                None => *r,
-            });
+    let n = (max as f64).sqrt().floor().max(1.0) as u32;
+    let (bw, bh) = (caja.w.div_ceil(n).max(1), caja.h.div_ceil(n).max(1));
+    let mut baldosas: Vec<Option<Rect>> = vec![None; (n * n) as usize];
+    for r in &v {
+        let (dx, dy) = (r.x.abs_diff(caja.x), r.y.abs_diff(caja.y));
+        for iy in dy / bh..=(dy + r.h - 1) / bh {
+            for ix in dx / bw..=(dx + r.w - 1) / bw {
+                let baldosa = Rect {
+                    x: caja.x.saturating_add_unsigned(ix * bw),
+                    y: caja.y.saturating_add_unsigned(iy * bh),
+                    w: bw,
+                    h: bh,
+                };
+                if let Some(parte) = r.interseca(&baldosa) {
+                    let b = &mut baldosas[(iy * n + ix) as usize];
+                    *b = Some(b.map_or(parte, |a| a.union(&parte)));
+                }
+            }
         }
-        let agrupados = unir_tocados(celdas.into_iter().flatten().collect());
-        if agrupados.len() <= max || n == 1 {
-            v = agrupados;
-            break;
+    }
+    unir_si_compensa(baldosas.into_iter().flatten().collect())
+}
+
+/// Une los rects cuya caja común apenas ocupa más (12 %) que por separado.
+fn unir_si_compensa(mut v: Vec<Rect>) -> Vec<Rect> {
+    let area = |r: &Rect| r.w as u64 * r.h as u64;
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i + 1;
+        while j < v.len() {
+            let u = v[i].union(&v[j]);
+            if area(&u) * 100 <= (area(&v[i]) + area(&v[j])) * 112 {
+                v[i] = u;
+                v.swap_remove(j);
+                j = i + 1;
+            } else {
+                j += 1;
+            }
         }
-        n -= 1;
+        i += 1;
     }
     v
 }
@@ -148,6 +168,23 @@ mod tests {
             self.0 ^= self.0 << 17;
             self.0
         }
+    }
+
+    /// Muchos cambios sueltos no deben acabar repintando casi toda la pantalla.
+    #[test]
+    fn fusionar_no_encadena_cajas_vecinas() {
+        // Diagonal de 300 celdas de 8 px: ocupa 19 200 px de una caja de 5,8 M.
+        let rects: Vec<Rect> = (0..300)
+            .map(|i| Rect {
+                x: i * 8,
+                y: i * 8,
+                w: 8,
+                h: 8,
+            })
+            .collect();
+        let salida = fusionar(rects, 256);
+        let area: u64 = salida.iter().map(|r| r.w as u64 * r.h as u64).sum();
+        assert!(area < 5_760_000 / 10, "área {area}");
     }
 
     #[test]

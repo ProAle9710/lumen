@@ -245,6 +245,16 @@ pub(crate) fn curvas_mar(base: usize, filas: i32) -> usize {
     (base * filas.max(0) as usize / 68).clamp(base, 2 * base)
 }
 
+/// Suma `amp * sin(fase + i * paso)` a cada `ys[i]`. Gira el ángulo por
+/// recurrencia: evita un seno por columna, lo más caro de los mares.
+pub(crate) fn sumar_onda(ys: &mut [f64], amp: f64, fase: f64, paso: f64) {
+    let ((mut s, mut c), (ds, dc)) = (fase.sin_cos(), paso.sin_cos());
+    for y in ys {
+        *y += amp * s;
+        (s, c) = (s * dc + c * ds, c * dc - s * ds);
+    }
+}
+
 /// Ruido de valor 2D en [0, 1] con interpolación smoothstep.
 pub(crate) fn ruido(semilla: u64, x: f64, y: f64) -> f64 {
     let (ix, iy) = (x.floor(), y.floor());
@@ -492,6 +502,16 @@ impl Capa for Ascii {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sumar_onda_equivale_al_seno() {
+        let mut ys = vec![1.0; 2000];
+        sumar_onda(&mut ys, 0.7, 3.1, -0.043);
+        for (i, y) in ys.iter().enumerate() {
+            let real = 1.0 + 0.7 * (3.1 - 0.043 * i as f64).sin();
+            assert!((y - real).abs() < 1e-9, "columna {i}: {y} y {real}");
+        }
+    }
 
     fn capa(extra: &str) -> Ascii {
         let e = crate::Escena::desde_str(&format!("[[capa]]\ntipo = \"ascii\"\n{extra}")).unwrap();

@@ -93,16 +93,16 @@ impl Atlas {
         let ancho = lienzo.width() as usize;
         let datos = lienzo.data_mut();
         for py in vis.y..vis.y + vis.h as i32 {
-            let fila_m = (py - y) as usize * self.lado;
-            let fila_l = (py - recorte.y) as usize * ancho;
-            for px in vis.x..vis.x + vis.w as i32 {
-                if mascara[fila_m + (px - x) as usize] == 0 {
+            let n = vis.w as usize;
+            let m = (py - y) as usize * self.lado + (vis.x - x) as usize;
+            let o = ((py - recorte.y) as usize * ancho + (vis.x - recorte.x) as usize) * 4;
+            let pixeles = datos[o..o + n * 4].as_chunks_mut::<4>().0;
+            for (px, &encendido) in pixeles.iter_mut().zip(&mascara[m..m + n]) {
+                if encendido == 0 {
                     continue;
                 }
-                let o = (fila_l + (px - recorte.x) as usize) * 4;
-                for k in 0..4 {
-                    datos[o + k] =
-                        src[k].saturating_add(((datos[o + k] as u32 * inv + 127) / 255) as u8);
+                for (d, s) in px.iter_mut().zip(src) {
+                    *d = s.saturating_add(((*d as u32 * inv + 127) / 255) as u8);
                 }
             }
         }

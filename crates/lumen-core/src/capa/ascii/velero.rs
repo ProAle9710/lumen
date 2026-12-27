@@ -4,8 +4,8 @@
 //! fugaz que aparece y se desvanece. Función pura del tick, sin estado.
 
 use super::{
-    bool_param, curvas_mar, esc_diseno, hash, num_rango, ruido, suave, texto_param, unitario,
-    ComunCtx, Generador, Rejilla, NIVELES, VACIA,
+    bool_param, curvas_mar, esc_diseno, hash, num_rango, ruido, suave, sumar_onda, texto_param,
+    unitario, ComunCtx, Generador, Rejilla, NIVELES, VACIA,
 };
 
 /// Claves TOML propias de este modo.
@@ -458,9 +458,12 @@ impl Generador for Velero {
         self.tope.fill(filas as f64);
         for (iz, &z) in self.zs.iter().enumerate() {
             let y0 = self.hy + CAMARA * self.foco / z;
-            for fx in 0..nc {
-                let x = (fx as f64 + 0.5 - self.cx) / self.foco * z;
-                self.ys[fx] = y0 - self.altura(x, z, t) * self.foco / z;
+            let por_celda = z / self.foco;
+            let x = (0.5 - self.cx) * por_celda;
+            self.ys.fill(y0);
+            for o in &self.olas {
+                let fase = o.kx * x + o.kz * z + o.w * t + o.fase;
+                sumar_onda(&mut self.ys, -o.amp / por_celda, fase, o.kx * por_celda);
             }
             let cerca = 1.0 - iz as f64 / (self.zs.len() - 1) as f64;
             for fx in 0..nc {
