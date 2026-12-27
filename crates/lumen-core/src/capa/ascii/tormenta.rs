@@ -6,12 +6,14 @@
 //! fino, nace en las nubes, no pasa del horizonte y también aparece y se
 //! desvanece. Función pura del tick, sin estado.
 
-use super::{hash, num_rango, suave, unitario, ComunCtx, Generador, Rejilla, NIVELES};
+use super::{
+    curvas_mar, esc_diseno, hash, num_rango, suave, unitario, ComunCtx, Generador, Rejilla, NIVELES,
+};
 
 /// Claves TOML propias de este modo.
 pub(crate) const CLAVES: &[&str] = &["horizonte", "lluvia", "relampagos", "viento", "velocidad"];
 
-/// Altura de la cámara sobre el agua y número de curvas de profundidad.
+/// Altura de la cámara sobre el agua y curvas de profundidad (con 68 filas).
 const CAMARA: f64 = 3.0;
 const CURVAS: usize = 32;
 const Z_LEJOS: f64 = 70.0;
@@ -46,6 +48,8 @@ struct Luz {
 
 struct Tormenta {
     fps: u32,
+    /// Celdas por unidad de diseño (`esc_diseno`).
+    esc: f64,
     vel: f64,
     lluvia: f64,
     viento: f64,
@@ -109,8 +113,9 @@ pub(crate) fn nuevo(
     let hy = hor * filas;
     let foco = 0.6 * filas;
     let z_cerca = (CAMARA * foco / (filas - hy - 1.0).max(1.0)).max(1.0);
-    let r = (Z_LEJOS / z_cerca).powf(1.0 / (CURVAS - 1) as f64);
-    let zs = (0..CURVAS).map(|i| z_cerca * r.powi(i as i32)).collect();
+    let curvas = curvas_mar(CURVAS, ctx.filas);
+    let r = (Z_LEJOS / z_cerca).powf(1.0 / (curvas - 1) as f64);
+    let zs = (0..curvas).map(|i| z_cerca * r.powi(i as i32)).collect();
     let tabla = (0..RW * RH)
         .map(|i| {
             unitario(hash(
@@ -123,6 +128,7 @@ pub(crate) fn nuevo(
         .collect();
     Box::new(Tormenta {
         fps: ctx.fps,
+        esc: esc_diseno(ctx.filas),
         vel,
         lluvia,
         viento,
@@ -244,13 +250,14 @@ impl Tormenta {
             let bajo = (y / self.base).min(1.2);
             for fx in 0..cols {
                 let x = fx as f64 + 0.5;
-                let m = self.masas(x, y, t);
+                let (xu, yu) = (x / self.esc, y / self.esc);
+                let m = self.masas(xu, yu, t);
                 // Descarte barato: ni con la octava fina llegaría a haber nube.
                 if self.luces.is_empty() && ((m + 0.1 - 0.45) * 3.4 + 0.4 * bajo) <= 0.0 {
                     continue;
                 }
-                let fi = self.fino(x, y, t);
-                let ml = self.masas(x - 1.6, y - 1.3, t);
+                let fi = self.fino(xu, yu, t);
+                let ml = self.masas(xu - 1.6, yu - 1.3, t);
                 let d = m + fi;
                 // Borde inferior irregular: el ruido desplaza el corte.
                 let borde = suave(
@@ -291,8 +298,9 @@ impl Tormenta {
             let y1 = (self.hy - 1.0) as i32;
             let xb = |y: i32| {
                 let u = (y - y0) as f64 / (y1 - y0).max(1) as f64;
-                let r = self.ruido_hash(l.semilla, y as f64 * 0.3);
-                l.cx + (r - 0.5) * 7.0 + (self.ruido_hash(l.semilla ^ 5, 0.0) - 0.5) * 14.0 * u
+                let r = self.ruido_hash(l.semilla, y as f64 / self.esc * 0.3);
+                let giro = (self.ruido_hash(l.semilla ^ 5, 0.0) - 0.5) * 14.0 * u;
+                l.cx + ((r - 0.5) * 7.0 + giro) * self.esc
             };
             let nivel = 1 + (l.rayo * 6.5).round() as u8;
             for y in y0..=y1 {
@@ -312,7 +320,9 @@ impl Tormenta {
                 };
                 // Más tenue al acercarse al horizonte.
                 let n = nivel.saturating_sub(((y - y0) * 2 / (y1 - y0).max(1)) as u8);
-                subir(rej, a.floor() as i32, y, ch, n.max(1));
+                for dx in 0..(self.esc.round() as i32).max(1) {
+                    subir(rej, a.floor() as i32 + dx, y, ch, n.max(1));
+                }
             }
         }
     }
@@ -341,6 +351,7 @@ impl Tormenta {
             let y = fy as f64 + 0.5;
             let cerca = if y > self.hy { 1 } else { 0 };
             for &(v, largo, ancho, dens, sal) in &capas {
+                let (v, largo, ancho) = (v * self.esc, largo * self.esc, ancho * self.esc);
                 let dens = dens * self.lluvia;
                 // Columna de la gota: constante a lo largo de su trayectoria.
                 let k = (0.5 - w * (y - v * t)).floor() as i64;
@@ -399,7 +410,7 @@ impl Generador for Tormenta {
                 }
                 self.ys[fx] = y0 - h * self.foco / z;
             }
-            let cerca = 1.0 - iz as f64 / (CURVAS - 1) as f64;
+            let cerca = 1.0 - iz as f64 / (self.zs.len() - 1) as f64;
             for fx in 0..nc {
                 let y = self.ys[fx];
                 let fila = y.round();
@@ -410,7 +421,7 @@ impl Generador for Tormenta {
                 let ya = self.ys[fx.saturating_sub(1)];
                 let yb = self.ys[(fx + 1).min(nc - 1)];
                 let pend = (yb - ya) * 0.5;
-                let curv = ya + yb - 2.0 * y;
+                let curv = (ya + yb - 2.0 * y) * self.esc;
                 let cresta = curv > 0.4;
                 // Solo líneas horizontales, como el faro; algo más de crestas.
                 let ch = if curv > 0.9 {
@@ -461,9 +472,13 @@ mod tests {
     use super::*;
 
     fn gen_con(src: &str) -> Box<dyn Generador> {
+        gen_en(src, 120, 68)
+    }
+
+    fn gen_en(src: &str, cols: i32, filas: i32) -> Box<dyn Generador> {
         let ctx = ComunCtx {
-            cols: 120,
-            filas: 68,
+            cols,
+            filas,
             semilla: 7,
             fps: 15,
         };
@@ -481,6 +496,32 @@ mod tests {
             .zip(&b.celdas)
             .filter(|(x, y)| x != y)
             .count()
+    }
+
+    /// Con celdas la mitad de grandes la imagen es la misma, con más detalle.
+    #[test]
+    fn misma_composicion_al_doble_de_resolucion() {
+        let (mut a, mut b) = (
+            gen_en("lluvia = 0.0", 120, 68),
+            gen_en("lluvia = 0.0", 240, 136),
+        );
+        let (mut ra, mut rb) = (Rejilla::nueva(120, 68), Rejilla::nueva(240, 136));
+        a.calcular(30, &mut ra);
+        b.calcular(30, &mut rb);
+        let (mut distintas, mut visibles) = (0, 0);
+        for y in 0..36 {
+            for x in 0..120 {
+                let va = i32::from(ra.celdas[(y * 120 + x) as usize].1);
+                let vb = i32::from(rb.celdas[(y * 2 * 240 + x * 2) as usize].1);
+                visibles += i32::from(va > 0);
+                distintas += i32::from((va - vb).abs() > 1);
+            }
+        }
+        assert!(visibles > 200, "visibles: {visibles}");
+        assert!(
+            distintas * 10 < visibles,
+            "distintas: {distintas} de {visibles}"
+        );
     }
 
     #[test]

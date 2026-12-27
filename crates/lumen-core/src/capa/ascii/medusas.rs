@@ -4,7 +4,9 @@
 //! estado. Cada medusa recorre un ciclo periódico (de abajo a arriba) y
 //! reaparece con otra posición cuando está fuera de pantalla.
 
-use super::{hash, num_rango, texto_param, unitario, ComunCtx, Generador, Rejilla, NIVELES};
+use super::{
+    esc_diseno, hash, num_rango, texto_param, unitario, ComunCtx, Generador, Rejilla, NIVELES,
+};
 use std::f64::consts::TAU;
 
 /// Claves TOML propias de este modo.
@@ -84,6 +86,7 @@ fn construir(p: &toml::Table, ctx: &ComunCtx, avisos: &mut Vec<String>) -> Medus
     let (cols, filas) = (ctx.cols as f64, ctx.filas as f64);
     let limite = (filas * (1.0 - ZONA_DOCK)).floor() as i32;
     let lim = limite as f64;
+    let esc = esc_diseno(ctx.filas);
     let h = |a: i64, b: i64| unitario(hash(ctx.semilla, a, b, 77));
 
     let mut medusas: Vec<Medusa> = (0..n as i64)
@@ -94,7 +97,7 @@ fn construir(p: &toml::Table, ctx: &ComunCtx, avisos: &mut Vec<String>) -> Medus
             let radio = (tamano * filas * escala * 1.2).max(0.6);
             let largo = radio * (3.4 + 1.0 * h(i, 1));
             let surge = 0.45 * radio;
-            let v = (0.5 + 1.5 * q) * (0.8 + 0.4 * h(i, 2));
+            let v = esc * (0.5 + 1.5 * q) * (0.8 + 0.4 * h(i, 2));
             let recorrido = lim + 1.3 * radio + surge + 1.0 + margen_fin(radio, largo, surge);
             // 3 brazos orales centrales y 1-3 tentáculos finos y largos.
             let finos = 1 + (q * 2.99) as usize;
@@ -149,7 +152,7 @@ fn construir(p: &toml::Table, ctx: &ComunCtx, avisos: &mut Vec<String>) -> Medus
         .map(|i| Plancton {
             x: h(i, 100),
             y: h(i, 101),
-            vy: 0.3 + 0.5 * h(i, 102),
+            vy: esc * (0.3 + 0.5 * h(i, 102)),
             fase: TAU * h(i, 103),
         })
         .collect();
@@ -212,7 +215,7 @@ impl Medusas {
         for t in &m.tentaculos {
             let largo = m.largo * t.largo;
             let xa = cx + t.pos * rx * 0.8;
-            let lam = 6.0 + 0.5 * m.radio;
+            let lam = 6.0 * esc_diseno(rej.filas) + 0.5 * m.radio;
             let pos_x = |s: f64| {
                 let fr = (s / largo).clamp(0.0, 1.0);
                 xa + t.amp * fr.powf(1.1) * (TAU * (p - s / lam) + t.fase).sin() - vx * 0.12 * s
@@ -312,7 +315,7 @@ impl Generador for Medusas {
             // casi nula (aparece y se va como un fundido).
             if inten > 0.02 {
                 let nivel = 1 + (inten * 2.0) as u8;
-                let x = q.x * self.cols + 1.5 * (ts * 0.3 + q.fase).sin();
+                let x = q.x * self.cols + 1.5 * esc_diseno(rej.filas) * (ts * 0.3 + q.fase).sin();
                 self.poner(rej, x.floor() as i32, y as i32, b'.', nivel);
             }
         }

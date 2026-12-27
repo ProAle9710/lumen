@@ -4,12 +4,14 @@
 //! tapan las lejanas. El carácter sale de la pendiente de la curva; la luna
 //! deja una columna de destellos que titilan. Función pura del tick.
 
-use super::{hash, num_rango, suave, unitario, ComunCtx, Generador, Rejilla, NIVELES};
+use super::{
+    curvas_mar, esc_diseno, hash, num_rango, suave, unitario, ComunCtx, Generador, Rejilla, NIVELES,
+};
 
 /// Claves TOML propias de este modo.
 pub(crate) const CLAVES: &[&str] = &["horizonte", "velocidad", "altura", "luna"];
 
-/// Altura de la cámara sobre el agua y número de curvas de profundidad.
+/// Altura de la cámara sobre el agua y curvas de profundidad (con 68 filas).
 const CAMARA: f64 = 3.0;
 const CURVAS: usize = 36;
 const Z_LEJOS: f64 = 60.0;
@@ -25,6 +27,8 @@ struct Onda {
 
 struct Oceano {
     fps: u32,
+    /// Celdas por unidad de diseño (`esc_diseno`).
+    esc: f64,
     vel: f64,
     olas: Vec<Onda>,
     luna: bool,
@@ -85,10 +89,12 @@ pub(crate) fn nuevo(
     let foco = 0.6 * filas;
     // La curva más cercana cae en la última fila.
     let z_cerca = (CAMARA * foco / (filas - hy - 1.0).max(1.0)).max(1.0);
-    let r = (Z_LEJOS / z_cerca).powf(1.0 / (CURVAS - 1) as f64);
-    let zs = (0..CURVAS).map(|i| z_cerca * r.powi(i as i32)).collect();
+    let curvas = curvas_mar(CURVAS, ctx.filas);
+    let r = (Z_LEJOS / z_cerca).powf(1.0 / (curvas - 1) as f64);
+    let zs = (0..curvas).map(|i| z_cerca * r.powi(i as i32)).collect();
     Box::new(Oceano {
         fps: ctx.fps,
+        esc: esc_diseno(ctx.filas),
         vel,
         olas,
         luna,
@@ -151,7 +157,7 @@ impl Generador for Oceano {
                 }
                 self.ys[fx] = y0 - h * self.foco / z;
             }
-            let cerca = 1.0 - iz as f64 / (CURVAS - 1) as f64;
+            let cerca = 1.0 - iz as f64 / (self.zs.len() - 1) as f64;
             for fx in 0..nc {
                 let y = self.ys[fx];
                 let fila = y.round();
@@ -162,7 +168,7 @@ impl Generador for Oceano {
                 let ya = self.ys[fx.saturating_sub(1)];
                 let yb = self.ys[(fx + 1).min(nc - 1)];
                 let pend = (yb - ya) * 0.5;
-                let curv = ya + yb - 2.0 * y;
+                let curv = (ya + yb - 2.0 * y) * self.esc;
                 let mut ch = if curv > 0.4 {
                     b'^'
                 } else if pend < -0.3 {
@@ -179,7 +185,7 @@ impl Generador for Oceano {
                 let mut f = 0.18 + 0.5 * cerca * cerca + if curv > 0.4 { 0.18 } else { 0.0 };
                 // Reflejo de la luna: columna de brillos que titilan.
                 if self.luna {
-                    let ancho = 1.5 + 0.05 * (fila - self.hy).max(0.0);
+                    let ancho = 1.5 * self.esc + 0.05 * (fila - self.hy).max(0.0);
                     if ((fx as f64 + 0.5) - self.lx).abs() < ancho {
                         let h =
                             |k: i64| unitario(hash(self.semilla, fx as i64, fila as i64, paso + k));

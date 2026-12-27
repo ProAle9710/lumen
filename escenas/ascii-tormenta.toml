@@ -4,7 +4,7 @@ fondo = "#000000"
 [[capa]]
 tipo = "ascii"
 modo = "tormenta"
-escala = 2
+escala = 1
 color = "#ffffff"
 brillo = [0.1, 0.65]
 fps = 15

@@ -72,7 +72,7 @@ fondo = "#000000"
 [[capa]]
 tipo = "ascii"
 modo = "toro"
-escala = 2                  # celda = 8 * escala px
+escala = 1                  # celda = 8 * escala px (1 = más detalle)
 color = "#ffffff"
 brillo = [0.1, 0.65]
 fps = 15

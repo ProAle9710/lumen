@@ -3,8 +3,8 @@
 //! modulado por un perfil que se apaga con la altura y hacia los lados.
 
 use super::{
-    bool_param, fractal, hash, mezcla, num_rango, ruido, suave, texto_param, unitario, ComunCtx,
-    Generador, Rejilla, NIVELES,
+    bool_param, esc_diseno, fractal, hash, mezcla, num_rango, ruido, suave, texto_param, unitario,
+    ComunCtx, Generador, Rejilla, NIVELES,
 };
 use std::f64::consts::TAU;
 
@@ -67,9 +67,14 @@ impl Generador for Fuego {
         let (cols, filas) = (rej.cols, rej.filas);
         rej.limpiar();
         // Última fila de la fogata (brasas); por debajo no se dibuja nada.
-        let fondo = ((self.base * filas as f64).round() as i32 - 1).clamp(4, filas - 1);
-        // La llama nace sobre los leños (2 filas) y llega a `altura`, sin salirse por arriba.
-        let base = fondo - 2;
+        let fondo = ((self.base * filas as f64).round() as i32 - 1)
+            .max(4)
+            .min(filas - 1);
+        // Celdas por unidad de diseño y grosor de leños y brasas.
+        let esc = esc_diseno(filas);
+        let g_lena = esc.round() as i32;
+        // La llama nace sobre los leños y las brasas y llega a `altura`, sin salirse por arriba.
+        let base = fondo - g_lena - 1;
         let hmax = (self.altura * filas as f64).max(4.0).min(base as f64);
         let semi = self.ancho * cols as f64 / 2.0;
         let centro = cols as f64 / 2.0;
@@ -84,7 +89,10 @@ impl Generador for Fuego {
                 continue;
             }
             // Todo el cuerpo se mece, más cuanto más arriba.
-            let sway = (ruido(self.semilla ^ 0x11, h * 0.08, ts * 0.6) - 0.5) * 12.0 * u.powf(1.3);
+            let sway = (ruido(self.semilla ^ 0x11, h / esc * 0.08, ts * 0.6) - 0.5)
+                * 12.0
+                * esc
+                * u.powf(1.3);
             // Ancho gaussiano que se estrecha con la altura.
             let w = (semi * 0.75 * (1.0 - 0.55 * u)).max(1.0);
             let ventana = (w * 2.6) as i32;
@@ -97,15 +105,11 @@ impl Generador for Fuego {
                 if g < 0.03 {
                     continue;
                 }
+                let (xu, yu, su) = (fx as f64 / esc, fy as f64 / esc, sway / esc);
                 // Ruido que sube con el tiempo: deforma el borde.
-                let r = fractal(
-                    self.semilla,
-                    fx as f64 * 0.17 - sway * 0.12,
-                    fy as f64 * 0.085 + ts * 0.9,
-                );
+                let r = fractal(self.semilla, xu * 0.17 - su * 0.12, yu * 0.085 + ts * 0.9);
                 // Altura local de cada lengua: varía con x y con el tiempo.
-                let lt = 0.35
-                    + 1.1 * fractal(self.semilla ^ 0x77, fx as f64 * 0.27 - sway * 0.2, ts * 0.8);
+                let lt = 0.35 + 1.1 * fractal(self.semilla ^ 0x77, xu * 0.27 - su * 0.2, ts * 0.8);
                 let env = (1.0 - u / lt).max(0.0).powf(1.0);
                 let e = (g * env * (0.75 + 0.7 * r) * parpadeo) * 1.15 - 0.03;
                 if e <= 0.05 {
@@ -127,19 +131,29 @@ impl Generador for Fuego {
             (centro + mitad).min(cols as f64 - 1.0) as i32,
         );
         for x in x0..=x1 {
-            rej.set(x, fondo - 1, b"_/\\_"[(x - x0).rem_euclid(4) as usize], 3);
-            // Titileo continuo: interpola entre hashes de instantes vecinos.
-            let tt = ts * 4.0;
-            let i0 = tt.floor();
-            let v = |k: f64| unitario(hash(self.semilla, x as i64, k as i64, -9));
-            let br = v(i0) + (v(i0 + 1.0) - v(i0)) * suave(tt - i0);
-            let c = match hash(self.semilla, x as i64, -13, 0) % 3 {
-                0 => b'*',
-                1 => b'o',
-                _ => b'=',
+            // Perfil «_/\_» de los leños, de `g_lena` filas de alto.
+            let p = (x - x0).rem_euclid(4 * g_lena);
+            let (ch, sube) = match p / g_lena {
+                1 => (b'/', p - g_lena),
+                2 => (b'\\', 3 * g_lena - 1 - p),
+                _ => (b'_', 0),
             };
-            let nv = 1 + (br * 6.0) as u8;
-            rej.set(x, fondo, c, nv);
+            rej.set(x, fondo - g_lena - sube, ch, 3);
+            for fila in 0..g_lena {
+                // Titileo continuo: interpola entre hashes de instantes vecinos.
+                let tt = ts * 4.0;
+                let i0 = tt.floor();
+                let sal = i64::from(fila) * 100;
+                let v = |k: f64| unitario(hash(self.semilla, x as i64, k as i64, -9 - sal));
+                let br = v(i0) + (v(i0 + 1.0) - v(i0)) * suave(tt - i0);
+                let c = match hash(self.semilla, x as i64, -13, sal) % 3 {
+                    0 => b'*',
+                    1 => b'o',
+                    _ => b'=',
+                };
+                let nv = 1 + (br * 6.0) as u8;
+                rej.set(x, fondo - fila, c, nv);
+            }
         }
 
         if self.chispas {
@@ -151,8 +165,8 @@ impl Generador for Fuego {
                 let f = fase - ciclo;
                 let h0 = hash(self.semilla, id, ciclo as i64, 1);
                 let x0 = centro + (unitario(h0) - 0.5) * 2.0 * semi.min(centro) * 0.8;
-                let deriva = (unit2(h0, 7) - 0.5) * 6.0;
-                let x = x0 + deriva * f + (f * TAU * 1.5 + unit2(h0, 13) * TAU).sin() * 1.5;
+                let deriva = (unit2(h0, 7) - 0.5) * 6.0 * esc;
+                let x = x0 + deriva * f + (f * TAU * 1.5 + unit2(h0, 13) * TAU).sin() * 1.5 * esc;
                 let y = fondo as f64 - f * alto_vuelo - 1.0;
                 // Aparece y se apaga suavemente.
                 let br = (f * std::f64::consts::PI).sin().sqrt() * (1.0 - f);
@@ -180,9 +194,13 @@ mod tests {
     use super::*;
 
     fn gen_con(extra: &str) -> Box<dyn Generador> {
+        gen_en(extra, 120, 68)
+    }
+
+    fn gen_en(extra: &str, cols: i32, filas: i32) -> Box<dyn Generador> {
         let ctx = ComunCtx {
-            cols: 120,
-            filas: 68,
+            cols,
+            filas,
             semilla: 7,
             fps: 15,
         };
@@ -210,6 +228,32 @@ mod tests {
         }
         // La parte alta de la pantalla queda vacía.
         assert!(ra.celdas[..120 * 8].iter().all(|c| c.1 == 0));
+    }
+
+    /// Con celdas la mitad de grandes la imagen es la misma, con más detalle.
+    #[test]
+    fn misma_composicion_al_doble_de_resolucion() {
+        let (mut a, mut b) = (
+            gen_en("chispas = false", 120, 68),
+            gen_en("chispas = false", 240, 136),
+        );
+        let (mut ra, mut rb) = (Rejilla::nueva(120, 68), Rejilla::nueva(240, 136));
+        a.calcular(30, &mut ra);
+        b.calcular(30, &mut rb);
+        let (mut distintas, mut visibles) = (0, 0);
+        for y in 0..68 {
+            for x in 0..120 {
+                let va = i32::from(ra.celdas[(y * 120 + x) as usize].1);
+                let vb = i32::from(rb.celdas[(y * 2 * 240 + x * 2) as usize].1);
+                visibles += i32::from(va > 0);
+                distintas += i32::from((va - vb).abs() > 1);
+            }
+        }
+        assert!(visibles > 200, "visibles: {visibles}");
+        assert!(
+            distintas * 10 < visibles,
+            "distintas: {distintas} de {visibles}"
+        );
     }
 
     #[test]

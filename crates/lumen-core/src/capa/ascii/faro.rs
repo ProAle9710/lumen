@@ -5,14 +5,14 @@
 //! olas por donde pasan. Función pura del tick, sin estado.
 
 use super::{
-    bool_param, hash, num_rango, ruido, suave, texto_param, unitario, ComunCtx, Generador, Rejilla,
-    NIVELES, VACIA,
+    bool_param, curvas_mar, esc_diseno, hash, num_rango, ruido, suave, texto_param, unitario,
+    ComunCtx, Generador, Rejilla, NIVELES, VACIA,
 };
 
 /// Claves TOML propias de este modo.
 pub(crate) const CLAVES: &[&str] = &["velocidad", "horizonte", "lado", "estrellas", "deslumbrar"];
 
-/// Altura de la cámara sobre el agua y número de curvas de profundidad.
+/// Altura de la cámara sobre el agua y curvas de profundidad (con 68 filas).
 const CAMARA: f64 = 3.0;
 const CURVAS: usize = 34;
 const Z_LEJOS: f64 = 70.0;
@@ -35,6 +35,8 @@ struct Onda {
 
 struct Faro {
     fps: u32,
+    /// Celdas por unidad de diseño (`esc_diseno`).
+    esc: f64,
     vel: f64,
     estrellas: bool,
     /// Intensidad del deslumbramiento (0 = desactivado).
@@ -92,14 +94,22 @@ fn quemar(rej: &mut Rejilla, x: i32, y: i32, h: f64, oculta: bool) {
 }
 
 /// Perfil del promontorio en la columna `x`: (borde superior, borde inferior).
-fn perfil_roca(sem: u64, x: f64, xl: f64, ancho: f64, y_r: f64, base: f64) -> Option<(f64, f64)> {
+fn perfil_roca(
+    sem: u64,
+    x: f64,
+    xl: f64,
+    ancho: f64,
+    y_r: f64,
+    base: f64,
+    esc: f64,
+) -> Option<(f64, f64)> {
     let dxn = (x - xl).abs() / ancho;
     if dxn >= 1.0 {
         return None;
     }
     let domo = 1.0 - (1.0 - dxn * dxn).sqrt();
-    let suave_s = ruido(sem ^ 0x70, x * 0.07, 2.0) - 0.5;
-    let sup = y_r + (base - y_r) * domo + suave_s * 3.0 * (0.2 + dxn);
+    let suave_s = ruido(sem ^ 0x70, x / esc * 0.07, 2.0) - 0.5;
+    let sup = y_r + (base - y_r) * domo + suave_s * 3.0 * esc * (0.2 + dxn);
     let inf = base + 1.0;
     (sup < inf).then_some((sup, inf))
 }
@@ -148,9 +158,11 @@ pub(crate) fn nuevo(
     let hy = hor * filas;
     let foco = 0.6 * filas;
     let z_cerca = (CAMARA * foco / (filas - hy - 1.0).max(1.0)).max(1.0);
-    let r = (Z_LEJOS / z_cerca).powf(1.0 / (CURVAS - 1) as f64);
-    let zs = (0..CURVAS).map(|i| z_cerca * r.powi(i as i32)).collect();
+    let curvas = curvas_mar(CURVAS, ctx.filas);
+    let r = (Z_LEJOS / z_cerca).powf(1.0 / (curvas - 1) as f64);
+    let zs = (0..curvas).map(|i| z_cerca * r.powi(i as i32)).collect();
     let cx = cols / 2.0;
+    let esc = esc_diseno(ctx.filas);
 
     // Geometría del faro: centro de celda, pie de la torre y alturas.
     let xl = (cols * if der { 0.75 } else { 0.25 }).floor() + 0.5;
@@ -159,14 +171,14 @@ pub(crate) fn nuevo(
     let yt = (y_r - alto).round();
     let base = (0.80 * filas).max(y_r + 0.03 * filas).min(0.88 * filas);
     let ancho_roca = (0.17 * cols).max(7.0);
-    let ly = yt - 2.0;
+    let ly = yt - 2.0 * esc;
 
     // Roca y torre (estáticas).
     let mut fj = Rejilla::nueva(ctx.cols, ctx.filas);
     let sem = ctx.semilla;
     for fx in 0..ctx.cols {
         let x = fx as f64 + 0.5;
-        let Some((sup, inf)) = perfil_roca(sem, x, xl, ancho_roca, y_r, base) else {
+        let Some((sup, inf)) = perfil_roca(sem, x, xl, ancho_roca, y_r, base, esc) else {
             continue;
         };
         let (fs, fi) = (sup.round() as i32, inf.round() as i32);
@@ -178,7 +190,8 @@ pub(crate) fn nuevo(
             if frac > 0.85 {
                 continue;
             }
-            let l = (0.04 + 0.20 * (-dd / 2.5).exp() + 0.06 * (1.0 - dxn)) * (1.0 - frac * frac);
+            let l = (0.04 + 0.20 * (-dd / (2.5 * esc)).exp() + 0.06 * (1.0 - dxn))
+                * (1.0 - frac * frac);
             let ramp = b".:-=+";
             let idx = ((l / 0.45 * 4.99) as usize).min(4);
             fj.set(fx, fy, ramp[idx], 1 + (idx / 2) as u8);
@@ -201,7 +214,7 @@ pub(crate) fn nuevo(
             let dx = fx as f64 + 0.5 - xl;
             if dx.abs() <= hw {
                 // Lado opuesto a la luz del haz algo más oscuro.
-                let n = if dx > hw - 1.0 && niv > 2 {
+                let n = if dx > hw - esc && niv > 2 {
                     niv - 1
                 } else {
                     niv
@@ -213,21 +226,28 @@ pub(crate) fn nuevo(
     // Ventana iluminada, galería, linterna, techo y pararrayos.
     let xc = xl.floor() as i32;
     fj.set(xc, fy_t + (alto * 0.4) as i32, b'@', 7);
-    for dx in -2..=2 {
-        fj.set(xc + dx, fy_t - 1, b'=', 5);
+    // Cada celda toma la pieza de su posición en el dibujo de 5x5.
+    let r = (3.0 * esc).ceil() as i32;
+    for arriba in 0..(5.0 * esc).round() as i32 {
+        for dx in -r..=r {
+            let col = (f64::from(dx).abs() / esc + 0.49).floor() as i32 * dx.signum();
+            let (ch, niv) = match ((f64::from(arriba) / esc) as i32, col) {
+                (0, -2..=2) => (b'=', 5),
+                (1 | 2, 0) => (b'@', 8),
+                (1 | 2, -1 | 1) => (b'|', 4),
+                (3, -1) => (b'/', 4),
+                (3, 0) => (b'^', 4),
+                (3, 1) => (b'\\', 4),
+                (4, 0) => (b'!', 4),
+                _ => continue,
+            };
+            fj.set(xc + dx, fy_t - 1 - arriba, ch, niv);
+        }
     }
-    for (dx, ch) in [(-1, b'|'), (0, b'@'), (1, b'|')] {
-        let niv = if dx == 0 { 8 } else { 4 };
-        fj.set(xc + dx, fy_t - 2, ch, niv);
-        fj.set(xc + dx, fy_t - 3, ch, niv);
-    }
-    for (dx, ch) in [(-1, b'/'), (0, b'^'), (1, b'\\')] {
-        fj.set(xc + dx, fy_t - 4, ch, 4);
-    }
-    fj.set(xc, fy_t - 5, b'!', 4);
 
     Box::new(Faro {
         fps: ctx.fps,
+        esc: esc_diseno(ctx.filas),
         vel,
         estrellas,
         deslum,
@@ -262,10 +282,10 @@ impl Faro {
         let (dx, dy) = (vx / v0, vy / v0);
         let l = v0.max(0.07 * filas);
         let ganancia = 0.6 + 0.4 * cp;
-        let x_ini = ((self.lx - l - 6.0).floor() as i32).max(0);
-        let x_fin = ((self.lx + l + 6.0).ceil() as i32).min(rej.cols - 1);
-        let y_ini = ((self.ly - l - 6.0).floor() as i32).max(0);
-        let y_fin = ((self.ly + l + 6.0).ceil() as i32).min(rej.filas - 1);
+        let x_ini = ((self.lx - l - 6.0 * self.esc).floor() as i32).max(0);
+        let x_fin = ((self.lx + l + 6.0 * self.esc).ceil() as i32).min(rej.cols - 1);
+        let y_ini = ((self.ly - l - 6.0 * self.esc).floor() as i32).max(0);
+        let y_fin = ((self.ly + l + 6.0 * self.esc).ceil() as i32).min(rej.filas - 1);
         for fy in y_ini..=y_fin {
             for fx in x_ini..=x_fin {
                 if self.fijo[(fy * rej.cols + fx) as usize] != VACIA {
@@ -278,7 +298,7 @@ impl Faro {
                 }
                 let u = u.max(0.0);
                 let perp = (rx * dy - ry * dx).abs();
-                let hw = 0.6 + 1.7 * u + 1.8 * cp;
+                let hw = self.esc * (0.6 + 1.7 * u + 1.8 * cp);
                 let e = 1.0 - (perp / hw).powi(2);
                 if e <= 0.0 {
                     continue;
@@ -441,7 +461,7 @@ impl Generador for Faro {
                 }
                 self.ys[fx] = y0 - h * self.foco / z;
             }
-            let cerca = 1.0 - iz as f64 / (CURVAS - 1) as f64;
+            let cerca = 1.0 - iz as f64 / (self.zs.len() - 1) as f64;
             for fx in 0..nc {
                 let y = self.ys[fx];
                 let fila = y.round();
@@ -452,7 +472,7 @@ impl Generador for Faro {
                 let ya = self.ys[fx.saturating_sub(1)];
                 let yb = self.ys[(fx + 1).min(nc - 1)];
                 let pend = (yb - ya) * 0.5;
-                let curv = ya + yb - 2.0 * y;
+                let curv = (ya + yb - 2.0 * y) * self.esc;
                 let ch = if curv > 0.4 {
                     b'^'
                 } else if pend < -0.3 {
@@ -477,7 +497,7 @@ impl Generador for Faro {
                         continue;
                     }
                     let perp = (rx * c - rz * s).abs();
-                    let w = 3.0 + 0.15 * along.max(0.0);
+                    let w = 3.0 * self.esc + 0.15 * along.max(0.0);
                     let e = 1.0 - (perp / w).powi(2);
                     if e > 0.0 {
                         let g = 0.75 + 0.25 * c.max(0.0).powi(2);
@@ -504,7 +524,7 @@ impl Generador for Faro {
             self.haz_aereo(rej, s, c);
         }
         let flash = ang.cos().abs().powi(8);
-        let rg = 1.5 + 8.0 * flash;
+        let rg = self.esc * (1.5 + 8.0 * flash);
         let (x_ini, x_fin) = (
             (self.lx - rg - 1.0).floor() as i32,
             (self.lx + rg + 1.0).ceil() as i32,

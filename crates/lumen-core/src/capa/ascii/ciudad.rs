@@ -6,7 +6,8 @@
 //! del tick, sin estado.
 
 use super::{
-    bool_param, hash, num_rango, ruido, suave, unitario, ComunCtx, Generador, Rejilla, VACIA,
+    bool_param, esc_diseno, hash, num_rango, ruido, suave, unitario, ComunCtx, Generador, Rejilla,
+    VACIA,
 };
 use std::f64::consts::TAU;
 
@@ -73,6 +74,8 @@ struct Ciudad {
     cruce: f64,
     vtren: f64,
     largo: i32,
+    /// Lado en celdas de cada pieza del dibujo del tren.
+    grosor: i32,
     vagon: i32,
     /// Estrellas: (x, y, tipo) con tipo 0 = ', 1 = ., 2 = titila.
     estrellas: Vec<(i32, i32, u8)>,
@@ -387,14 +390,15 @@ fn construir(p: &toml::Table, ctx: &ComunCtx, avisos: &mut Vec<String>) -> Ciuda
         }
     }
 
-    // Tren: vagones de 3m+1 celdas; el periodo efectivo nunca es menor que
+    // Tren: vagones de 3m+1 columnas de `grosor` celdas; el periodo efectivo nunca es menor que
     // el cruce (así no se corta a mitad).
     let m = (cols / 36).clamp(2, 3);
     let vagon = 3 * m + 1;
+    let grosor = esc_diseno(filas).round() as i32;
     let ncoches = (cols / 24).clamp(2, 5);
     let largo = ncoches * (vagon + 1) - 1;
     let vtren = (0.085 * f64::from(cols)).max(3.0);
-    let cruce = (f64::from(cols + largo) + 2.0 * MARGEN) / vtren;
+    let cruce = (f64::from(cols + largo * grosor) + 2.0 * MARGEN * f64::from(grosor)) / vtren;
     let periodo = if per_cfg < cruce + 3.0 {
         avisos.push(format!(
             "periodo_tren: {per_cfg} es menor que el cruce del tren, se usa {:.0}",
@@ -419,6 +423,7 @@ fn construir(p: &toml::Table, ctx: &ComunCtx, avisos: &mut Vec<String>) -> Ciuda
         cruce,
         vtren,
         largo,
+        grosor,
         vagon,
         estrellas: est,
         luna_celdas,
@@ -450,10 +455,11 @@ impl Ciudad {
             -1
         };
         let cols = f64::from(self.pte.cols);
+        let margen = MARGEN * f64::from(self.grosor);
         let xf = if dir == 1 {
-            -MARGEN + self.vtren * fase
+            -margen + self.vtren * fase
         } else {
-            cols - 1.0 + MARGEN - self.vtren * fase
+            cols - 1.0 + margen - self.vtren * fase
         };
         Some((xf, dir))
     }
@@ -464,25 +470,36 @@ impl Ciudad {
             return;
         };
         let xf = xf.round() as i32;
-        let (yd, vagon) = (self.yd, self.vagon);
+        let (yd, vagon, k) = (self.yd, self.vagon, self.grosor);
         let pte = &mut self.pte;
+        // Pieza `u` (hacia atrás desde el frente) de la fila `alto` sobre la vía.
+        let mut poner = |u: i32, alto: i32, ch: u8, lv: u8| {
+            for i in 0..k * k {
+                let (dx, dy) = (i % k, i / k);
+                pte.set(
+                    xf - dir * (u * k + dx),
+                    yd - 1 - (alto - 1) * k - dy,
+                    ch,
+                    lv,
+                );
+            }
+        };
         // Luz del faro delantero sobre la vía.
-        for (k, (ch, lv)) in [(b':', 5), (b'.', 3), (b'.', 2)].into_iter().enumerate() {
-            pte.set(xf + dir * (k as i32 + 1), yd - 2, ch, lv);
+        for (n, (ch, lv)) in [(b':', 5), (b'.', 3), (b'.', 2)].into_iter().enumerate() {
+            poner(-(n as i32 + 1), 2, ch, lv);
         }
         for u in 0..self.largo {
-            let x = xf - dir * u;
             let (coche, w) = (u / (vagon + 1), u % (vagon + 1));
             if w == vagon {
-                pte.set(x, yd - 2, b'-', 3);
+                poner(u, 2, b'-', 3);
                 continue;
             }
             let loco = coche == 0;
             // Ruedas, faldón, ventanas y techo.
             if matches!(w, 1 | 2) || matches!(vagon - w, 2 | 3) {
-                pte.set(x, yd - 1, b'o', 4);
+                poner(u, 1, b'o', 4);
             }
-            pte.set(x, yd - 2, b'=', 4);
+            poner(u, 2, b'=', 4);
             let ventana = if loco {
                 w < 3
             } else {
@@ -495,10 +512,10 @@ impl Ciudad {
             } else {
                 (b'|', 4)
             };
-            pte.set(x, yd - 3, ch, lv);
-            pte.set(x, yd - 4, b'_', 4);
+            poner(u, 3, ch, lv);
+            poner(u, 4, b'_', 4);
             if loco && u == 0 {
-                pte.set(x, yd - 2, b'@', 8);
+                poner(u, 2, b'@', 8);
             }
         }
     }

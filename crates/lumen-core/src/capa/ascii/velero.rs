@@ -4,14 +4,14 @@
 //! fugaz que aparece y se desvanece. Función pura del tick, sin estado.
 
 use super::{
-    bool_param, hash, num_rango, ruido, suave, texto_param, unitario, ComunCtx, Generador, Rejilla,
-    NIVELES, VACIA,
+    bool_param, curvas_mar, esc_diseno, hash, num_rango, ruido, suave, texto_param, unitario,
+    ComunCtx, Generador, Rejilla, NIVELES, VACIA,
 };
 
 /// Claves TOML propias de este modo.
 pub(crate) const CLAVES: &[&str] = &["velocidad", "horizonte", "lado", "estrellas", "fugaces"];
 
-/// Altura de la cámara sobre el agua y número de curvas de profundidad.
+/// Altura de la cámara sobre el agua y curvas de profundidad (con 68 filas).
 const CAMARA: f64 = 3.0;
 const CURVAS: usize = 34;
 const Z_LEJOS: f64 = 70.0;
@@ -30,6 +30,8 @@ struct Onda {
 
 struct Velero {
     fps: u32,
+    /// Celdas por unidad de diseño (`esc_diseno`).
+    esc: f64,
     vel: f64,
     estrellas: bool,
     fugaces: bool,
@@ -136,8 +138,9 @@ pub(crate) fn nuevo(
     let hy = hor * filas;
     let foco = 0.6 * filas;
     let z_cerca = (CAMARA * foco / (filas - hy - 1.0).max(1.0)).max(1.0);
-    let r = (Z_LEJOS / z_cerca).powf(1.0 / (CURVAS - 1) as f64);
-    let zs = (0..CURVAS).map(|i| z_cerca * r.powi(i as i32)).collect();
+    let curvas = curvas_mar(CURVAS, ctx.filas);
+    let r = (Z_LEJOS / z_cerca).powf(1.0 / (curvas - 1) as f64);
+    let zs = (0..curvas).map(|i| z_cerca * r.powi(i as i32)).collect();
     let cx = cols / 2.0;
 
     // La luna ocupa el lado contrario al barco, que navega hacia ella.
@@ -150,6 +153,7 @@ pub(crate) fn nuevo(
 
     Box::new(Velero {
         fps: ctx.fps,
+        esc: esc_diseno(ctx.filas),
         vel,
         estrellas,
         fugaces,
@@ -200,7 +204,11 @@ impl Velero {
                 if d < r + 0.3 {
                     let q = (d / r).min(1.0);
                     let limbo = 0.78 + 0.22 * (1.0 - q * q).max(0.0).sqrt();
-                    let mares = ruido(self.semilla ^ 0x4c, fx as f64 * 0.22, fy as f64 * 0.22);
+                    let mares = ruido(
+                        self.semilla ^ 0x4c,
+                        fx as f64 / self.esc * 0.22,
+                        fy as f64 / self.esc * 0.22,
+                    );
                     let mut l = limbo + 0.06 - 0.22 * (mares - 0.45).max(0.0) * 2.0;
                     // Borde suavizado.
                     l -= ((d - (r - 0.5)) / 0.8).clamp(0.0, 1.0) * 0.45;
@@ -221,17 +229,19 @@ impl Velero {
     /// Reflejo lunar en la fila `fila`: intensidad 0..1 en la columna `fx`.
     fn reflejo(&self, fx: f64, fila: f64, t: f64) -> f64 {
         let q = ((fila - self.hy) / (rej_alto(self.hy, self.foco) - self.hy)).clamp(0.0, 1.0);
+        // Ondas medidas en unidades de diseño, no en celdas.
+        let (xu, yu) = (fx / self.esc, fila / self.esc);
         // Temblor lateral suave de cada fila.
-        let temblor = 1.3 * (0.8 * fila + 1.1 * t).sin() + 0.8 * (1.9 * fila - 1.7 * t).sin();
-        let dx = fx - self.mx + temblor * (0.4 + q);
+        let temblor = 1.3 * (0.8 * yu + 1.1 * t).sin() + 0.8 * (1.9 * yu - 1.7 * t).sin();
+        let dx = fx - self.mx + self.esc * temblor * (0.4 + q);
         let ancho = self.mr * (0.45 + 0.9 * q);
         let env = (-(dx / ancho).powi(2)).exp() * (1.0 - 0.45 * q);
         if env < 0.02 {
             return 0.0;
         }
         let g = 0.5
-            + 0.25 * (0.8 * fx + 1.9 * t + 1.7 * fila).sin()
-            + 0.25 * (1.9 * fx - 1.3 * t + 0.6 * fila).sin();
+            + 0.25 * (0.8 * xu + 1.9 * t + 1.7 * yu).sin()
+            + 0.25 * (1.9 * xu - 1.3 * t + 0.6 * yu).sin();
         env * g
     }
 
@@ -249,21 +259,23 @@ impl Velero {
         let (sa, ca) = ang.sin_cos();
         let (hl, alto) = (self.eslora / 2.0, self.mastil);
         let mu = 0.06 * hl;
+        // Jarcia y luz: medidas de diseño pasadas a celdas.
+        let u = self.esc;
         let mayor = (
-            (mu - 0.9, 4.6),
-            (mu - 0.9, alto - 0.5),
-            (mu - 0.9 - 0.46 * self.eslora, 5.0),
+            (mu - 0.9 * u, 4.6 * u),
+            (mu - 0.9 * u, alto - 0.5 * u),
+            (mu - 0.9 * u - 0.46 * self.eslora, 5.0 * u),
         );
         let foque = (
-            (mu + 0.9, alto * 0.9),
-            (hl * 0.96, self.franco + self.arrufo + 1.8),
-            (mu + 0.9, 5.4),
+            (mu + 0.9 * u, alto * 0.9),
+            (hl * 0.96, self.franco + self.arrufo + 1.8 * u),
+            (mu + 0.9 * u, 5.4 * u),
         );
         let ext = hl * 1.1 + 2.0;
         let (x0, x1) = ((self.bx - ext) as i32, (self.bx + ext) as i32 + 1);
         let (y0, y1) = (
-            (py - alto - 6.0) as i32,
-            (py + self.calado + 4.0) as i32 + 1,
+            (py - alto - 6.0 * u) as i32,
+            (py + self.calado + 4.0 * u) as i32 + 1,
         );
         for fy in y0.max(0)..=y1.min(rej.filas - 1) {
             for fx in x0.max(0)..=x1.min(rej.cols - 1) {
@@ -296,10 +308,10 @@ impl Velero {
                     }
                 }
                 // Mástil, botavara y velas.
-                if (lu - mu).abs() <= 0.7 && (0.0..=alto).contains(&lv) {
+                if (lu - mu).abs() <= 0.7 * u && (0.0..=alto).contains(&lv) {
                     celda = Some((b'|', 6));
                 }
-                if (3.9..=4.7).contains(&lv) && lu < mu && lu > mu - 0.5 * self.eslora {
+                if (3.9 * u..=4.7 * u).contains(&lv) && lu < mu && lu > mu - 0.5 * self.eslora {
                     celda = Some((b'=', 4));
                 }
                 let pt = (lu, lv);
@@ -307,13 +319,13 @@ impl Velero {
                     // Barriga de la vela: más clara hacia el centro, y costuras.
                     let mut l = 0.30 + 0.50 * (wa * 0.8 + wc * 0.9 + wb * 0.5);
                     l += 0.12 * (1.0 - (2.0 * wc - 0.4).abs().min(1.0));
-                    if ((lv - 4.6) / 3.4).fract() < 0.22 {
+                    if ((lv / u - 4.6) / 3.4).fract() < 0.22 {
                         l -= 0.14;
                     }
                     celda = Some(por_luz(l));
                 } else if let Some((wa, wb, wc)) = triangulo(pt, foque.0, foque.1, foque.2) {
                     let mut l = 0.26 + 0.42 * (wa * 0.6 + wb * 0.3 + wc * 0.9);
-                    if ((lv - 5.4) / 3.0).fract() < 0.22 {
+                    if ((lv / u - 5.4) / 3.0).fract() < 0.22 {
                         l -= 0.12;
                     }
                     celda = Some(por_luz(l));
@@ -324,10 +336,10 @@ impl Velero {
             }
         }
         // Luz del tope del mástil: pulsa muy despacio.
-        let (lu, lv) = (mu * self.sentido, alto + 1.0);
+        let (lu, lv) = (mu * self.sentido, alto + u);
         let (lx, ly) = (self.bx + lu * ca - lv * sa, py - (lu * sa + lv * ca));
         let pulso = 0.85 + 0.15 * (1.3 * t).sin();
-        let rg = 3.2;
+        let rg = 3.2 * u;
         for fy in ((ly - rg) as i32 - 1)..=((ly + rg) as i32 + 1) {
             for fx in ((lx - rg) as i32 - 1)..=((lx + rg) as i32 + 1) {
                 let (dx, dy) = (fx as f64 + 0.5 - lx, fy as f64 + 0.5 - ly);
@@ -450,7 +462,7 @@ impl Generador for Velero {
                 let x = (fx as f64 + 0.5 - self.cx) / self.foco * z;
                 self.ys[fx] = y0 - self.altura(x, z, t) * self.foco / z;
             }
-            let cerca = 1.0 - iz as f64 / (CURVAS - 1) as f64;
+            let cerca = 1.0 - iz as f64 / (self.zs.len() - 1) as f64;
             for fx in 0..nc {
                 let y = self.ys[fx];
                 let fila = y.round();
@@ -461,7 +473,7 @@ impl Generador for Velero {
                 let ya = self.ys[fx.saturating_sub(1)];
                 let yb = self.ys[(fx + 1).min(nc - 1)];
                 let pend = (yb - ya) * 0.5;
-                let curv = ya + yb - 2.0 * y;
+                let curv = (ya + yb - 2.0 * y) * self.esc;
                 let ch = if curv > 0.4 {
                     b'^'
                 } else if pend < -0.3 {
@@ -530,6 +542,39 @@ mod tests {
             fps: 15,
         };
         nuevo(&toml::Table::new(), &ctx, &mut Vec::new())
+    }
+
+    /// Con celdas la mitad de grandes el barco es el mismo: las velas no
+    /// bajan sobre el casco (se compara la zona del barco, sobre el agua).
+    #[test]
+    fn mismo_barco_al_doble_de_resolucion() {
+        let dibujar = |cols: i32, filas: i32| {
+            let ctx = ComunCtx {
+                cols,
+                filas,
+                semilla: 7,
+                fps: 15,
+            };
+            let p = "estrellas = false\nfugaces = false".parse().unwrap();
+            let mut r = Rejilla::nueva(cols, filas);
+            nuevo(&p, &ctx, &mut Vec::new()).calcular(0, &mut r);
+            r
+        };
+        let (a, b) = (dibujar(120, 68), dibujar(240, 136));
+        let (mut distintas, mut visibles) = (0, 0);
+        for y in 18..42 {
+            for x in 62..96 {
+                let va = i32::from(a.celdas[(y * 120 + x) as usize].1);
+                let vb = i32::from(b.celdas[(y * 2 * 240 + x * 2) as usize].1);
+                visibles += i32::from(va > 0);
+                distintas += i32::from((va - vb).abs() > 2);
+            }
+        }
+        assert!(visibles > 150, "visibles: {visibles}");
+        assert!(
+            distintas * 100 < visibles * 15,
+            "distintas: {distintas} de {visibles}"
+        );
     }
 
     #[test]

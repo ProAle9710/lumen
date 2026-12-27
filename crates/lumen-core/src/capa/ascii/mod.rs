@@ -232,6 +232,19 @@ pub(crate) fn suave(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Celdas por unidad de diseño: 1 hasta 68 filas (1080p con celdas de 16 px)
+/// y proporcional por encima. Multiplica lo que se mide en celdas para que
+/// ocupe lo mismo en pantalla con celdas más pequeñas.
+pub(crate) fn esc_diseno(filas: i32) -> f64 {
+    (f64::from(filas) / 68.0).max(1.0)
+}
+
+/// Líneas de profundidad del mar: `base` con 68 filas y más con celdas más
+/// pequeñas, para que el agua no quede rala. Tope de 2x por el coste.
+pub(crate) fn curvas_mar(base: usize, filas: i32) -> usize {
+    (base * filas.max(0) as usize / 68).clamp(base, 2 * base)
+}
+
 /// Ruido de valor 2D en [0, 1] con interpolación smoothstep.
 pub(crate) fn ruido(semilla: u64, x: f64, y: f64) -> f64 {
     let (ix, iy) = (x.floor(), y.floor());
