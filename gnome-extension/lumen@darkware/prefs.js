@@ -9,6 +9,7 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 
 import {leer, escribir, flotante} from './toml.js';
 import {analizar, fijar} from './escena-toml.js';
+import {MODOS, buscarModo} from './modos.js';
 
 const ORDENES = ['alfabetico', 'aleatorio'];
 
@@ -155,6 +156,77 @@ class GuardaEscenas {
     }
 }
 
+// Selector de modo de una capa `ascii` y los ajustes propios del modo; al cambiarlo se rehacen.
+function filasModo(exp, v, fijarValor, spin) {
+    const redondeo = x => Math.round(x * 1e4) / 1e4;
+    const num = (x, d) => typeof x === 'number' && Number.isFinite(x) ? x : d;
+    const guardar = (clave, valor) => { v[clave] = valor; fijarValor(clave, valor); };
+    let propias = [];
+    const anadir = f => { propias.push(f); exp.add_row(f); };
+
+    const filaParam = p => {
+        if (p.clase === 'real' || p.clase === 'entero') {
+            const enteros = p.clase === 'entero';
+            spin(anadir, p.titulo, null, p.min, p.max, p.paso, num(v[p.clave], p.def), enteros ? 0 : 2,
+                x => guardar(p.clave, enteros ? Math.round(x) : redondeo(x)));
+        } else if (p.clase === 'si') {
+            const fila = new Adw.SwitchRow({title: p.titulo, active: typeof v[p.clave] === 'boolean' ? v[p.clave] : p.def});
+            fila.connect('notify::active', () => guardar(p.clave, fila.active));
+            anadir(fila);
+        } else if (p.clase === 'opcion') {
+            const valores = p.opciones.map(o => o[0]);
+            const fila = new Adw.ComboRow({title: p.titulo, model: Gtk.StringList.new(p.opciones.map(o => o[1]))});
+            fila.selected = Math.max(0, valores.indexOf(valores.includes(v[p.clave]) ? v[p.clave] : p.def));
+            fila.connect('notify::selected', () => guardar(p.clave, valores[fila.selected] ?? p.def));
+            anadir(fila);
+        } else {
+            // `centro` = [x, y] independientes; `par` = [mín, máx], que no se cruzan.
+            const esCentro = p.clase === 'centro';
+            const [min, max, paso] = esCentro ? [0, 1, 0.01] : [p.min, p.max, p.paso];
+            const act = v[p.clave];
+            const ini = Array.isArray(act) && act.length === 2 && act.every(x => Number.isFinite(x) && (!esCentro || (x >= 0 && x <= 1))) ? act : p.def;
+            const guardarPar = () => guardar(p.clave, [redondeo(a.value), redondeo(b.value)]);
+            const a = spin(anadir, esCentro ? 'Centro: horizontal' : p.titMin, null, min, max, paso, ini[0], 2, () => {
+                if (!esCentro && a.value > b.value) b.value = a.value;
+                guardarPar();
+            });
+            const b = spin(anadir, esCentro ? 'Centro: vertical' : p.titMax, null, min, max, paso, ini[1], 2, () => {
+                if (!esCentro && b.value < a.value) a.value = b.value;
+                guardarPar();
+            });
+        }
+    };
+    const rehacer = id => {
+        for (const f of propias) exp.remove(f);
+        propias = [];
+        for (const p of buscarModo(id)?.params ?? []) filaParam(p);
+    };
+
+    // Un modo que esta ventana no conozca (motor más nuevo) se muestra tal cual, sin tocarlo.
+    const actual = v.modo ?? 'campo';
+    const ids = MODOS.map(m => m.id), titulos = MODOS.map(m => m.titulo);
+    if (!ids.includes(actual)) { ids.push(actual); titulos.push(String(actual)); }
+    const fila = new Adw.ComboRow({title: 'Modo', model: Gtk.StringList.new(titulos)});
+    fila.selected = ids.indexOf(actual);
+    let modo = actual;
+    const memoria = new Map(); // modo -> valores que tenía al dejarlo
+    fila.connect('notify::selected', () => {
+        const id = ids[fila.selected];
+        if (id === undefined || id === modo) return;
+        // Una clave puede significar otra cosa en cada modo (`velocidad`, `cambio`): al cambiar se
+        // pone lo que tenía en ese modo o su valor por defecto, no el del modo anterior.
+        memoria.set(modo, {...v});
+        const previo = memoria.get(id) ?? {};
+        guardar('modo', id);
+        for (const p of buscarModo(id)?.params ?? [])
+            if (p.clave in v) guardar(p.clave, previo[p.clave] ?? p.def);
+        modo = id;
+        rehacer(id);
+    });
+    exp.add_row(fila);
+    rehacer(actual);
+}
+
 function construirGrupoEscena(guarda, ruta, nombreArchivo, texto) {
     const {cabecera, capas} = analizar(texto);
     const num = (v, d) => typeof v === 'number' && Number.isFinite(v) ? v : d;
@@ -272,26 +344,10 @@ function construirGrupoEscena(guarda, ruta, nombreArchivo, texto) {
             pares('periodo_vaiven', 'Periodo mínimo (s)', 'Periodo máximo (s)', 0.5, 600, 0.5, 1, [6, 14]);
             pares('tamano', 'Tamaño mínimo', 'Tamaño máximo', 0.05, 64, 0.05, 2, [0.5, 1.5]);
         } else if (tipo === 'ascii') {
-            const MODOS = ['campo', 'lluvia', 'vida', 'cerebro', 'hormiga', 'elemental', 'ciclico', 'reaccion', 'plasma', 'interferencia', 'toro', 'laberinto'];
-            const modo = MODOS.includes(v.modo) ? v.modo : 'campo';
-            const filaModo = new Adw.ComboRow({title: 'Modo', model: Gtk.StringList.new(['Campo (nubes)', 'Lluvia', 'Vida', 'Cerebro de Brian', 'Hormiga de Langton', 'Autómata elemental', 'Cíclico', 'Reacción-difusión', 'Plasma', 'Interferencia', 'Toro', 'Laberinto'])});
-            filaModo.set_selected(MODOS.indexOf(modo));
-            filaModo.connect('notify::selected', () => fijarValor('modo', MODOS[filaModo.get_selected()] ?? 'campo'));
-            anadir(filaModo);
             entero('escala', 'Tamaño del carácter', 'Múltiplo de 8 px', 1, 8, 2);
             color('color', 'Color', '#ffffff');
             pares('brillo', 'Brillo mínimo', 'Brillo máximo', 0, 1, 0.01, 2, [0.15, 0.9]);
-            if (modo === 'campo') {
-                real('velocidad', 'Velocidad (pantalla/s)', 0, 1, 0.005, 3, 0.03, [0, 10]);
-                real('escala_ruido', 'Tamaño de las nubes (celdas)', 1, 100, 1, 0, 12, [1, 500]);
-                real('umbral', 'Umbral (por debajo, vacío)', 0, 1, 0.01, 2, 0.35);
-            } else if (modo === 'lluvia') {
-                real('densidad', 'Densidad de columnas', 0, 1, 0.01, 2, 0.25);
-                pares('velocidad', 'Velocidad mínima (celdas/s)', 'Velocidad máxima (celdas/s)', 0.1, 100, 0.1, 1, [3, 9], [0.1, 200]);
-                entero('estela', 'Longitud de la estela', 'Celdas', 2, 60, 14);
-                real('cambio', 'Cambio de carácter (s)', 0.05, 10, 0.05, 2, 0.6, [0.05, 60]);
-            }
-            // TODO: añadir aquí `else if (modo === '<modo>')` con los parámetros propios de cada modo nuevo.
+            filasModo(exp, v, fijarValor, spin);
         } else if (tipo === 'svg') {
             real('x', 'Posición X', -1, 2, 0.01, 2, 0.8);
             real('y', 'Posición Y', -1, 2, 0.01, 2, 0.15);

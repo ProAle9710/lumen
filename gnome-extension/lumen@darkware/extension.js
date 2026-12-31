@@ -483,7 +483,8 @@ class Motor {
 class CapaMonitor {
     // `indiceMotor()`: índice de lienzo del motor de este monitor (cambia si el motor pasa a modo
     // antiguo), -1 si no tiene lienzo.
-    constructor(backgroundActor, ventanaActores, indiceMotor) {
+    // `alDestruir(capa)`: la capa ya no existe (se destruyó ella o su fondo).
+    constructor(backgroundActor, ventanaActores, indiceMotor, alDestruir) {
         this._bg = backgroundActor;
         this._ventanaActores = ventanaActores;
         this._indiceMotor = indiceMotor;
@@ -500,9 +501,13 @@ class CapaMonitor {
             width: mon ? mon.width : backgroundActor.width,
             height: mon ? mon.height : backgroundActor.height,
         });
-        this._raiz.connect('destroy', () => { this._soltar(); this._raiz = null; });
+        this._raiz.connect('destroy', () => { this._soltar(); this._raiz = null; alDestruir(this); });
         backgroundActor.add_child(this._raiz);
         this.intentar();
+    }
+
+    esDe(backgroundActor) {
+        return this._bg === backgroundActor;
     }
 
     /** true si le falta el clon pero este monitor tiene lienzo (la ventana del motor aún no ha aparecido). */
@@ -1106,6 +1111,8 @@ export default class LumenExtension extends Extension {
         this._monitoresId = Main.layoutManager.connect('monitors-changed', () => {
             // Los fondos se rehacen solos (un clon por monitor, en FILL); el motor ajusta sus lienzos.
             this._motor?.fijarTamanos(tamanosMonitores(), Main.layoutManager.primaryIndex);
+            // GNOME crea el fondo de un monitor nuevo antes de esta señal, cuando aún no tenía lienzo.
+            this._engancharFondos(global.stage);
             this._programarRevision('monitors-changed');
         });
 
@@ -1219,6 +1226,7 @@ export default class LumenExtension extends Extension {
         if (cambioBin) {
             console.log(`Lumen: binario cambiado a ${nueva.binario}; reinicio el motor`);
             this._motor?.reiniciar(nueva.binario);
+            this._recargarFondos(); // el binario nuevo puede atender más monitores que el anterior
         }
     }
 
@@ -1236,16 +1244,28 @@ export default class LumenExtension extends Extension {
     _recargarFondos() {
         global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             Main.layoutManager._updateBackgrounds();
-            // Blur My Shell crea sus fondos de la vista general al activarse (antes que Lumen),
-            // así que no pasan por nuestro override: se los hacemos rehacer.
-            try {
-                const bms = global.blur_my_shell?._overview_blur;
-                if (bms?.enabled) bms.update_backgrounds();
-            } catch (e) {
-                console.warn(`Lumen: no se pudieron rehacer los fondos de Blur My Shell: ${e.message}`);
-            }
+            if (this._activa) this._engancharFondos(global.stage);
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    // Pone la capa a los fondos creados antes que nuestro override. GNOME activa las extensiones en
+    // un orden que varía: Blur My Shell puede crear antes que Lumen el fondo que comparten la barra y
+    // la vista general, y no lo rehace mientras alguien lo use.
+    _engancharFondos(actor) {
+        if (actor instanceof Meta.BackgroundActor) {
+            this._ponerCapa(actor, actor.get_parent());
+            return;
+        }
+        for (const hijo of actor.get_children()) this._engancharFondos(hijo);
+    }
+
+    _ponerCapa(actor, contenedor) {
+        const lock = contenedor?.style_class?.includes('screen-shield-background') ?? false;
+        if (lock || !this._monitorActivo(actor.monitor)) return;
+        if ([...this._capas].some(c => c.esDe(actor))) return;
+        this._capas.add(new CapaMonitor(actor, this._todosActores,
+            () => this._motor?.indiceMotor(actor.monitor) ?? actor.monitor, c => this._capas?.delete(c)));
     }
 
     // Una capa por monitor que tenga lienzo en el motor (todos, salvo con un motor antiguo: solo el principal).
@@ -1326,12 +1346,7 @@ export default class LumenExtension extends Extension {
         inj.overrideMethod(Background.BackgroundManager.prototype, '_createBackgroundActor', orig => {
             return function () {
                 const actor = orig.call(this);
-                const lock = this._container?.style_class?.includes('screen-shield-background') ?? false;
-                if (!lock && self._monitorActivo(actor.monitor)) {
-                    const capa = new CapaMonitor(actor, self._todosActores, () => self._motor?.indiceMotor(actor.monitor) ?? actor.monitor);
-                    self._capas.add(capa);
-                    actor.connect('destroy', () => self._capas?.delete(capa));
-                }
+                self._ponerCapa(actor, this._container);
                 return actor;
             };
         });
