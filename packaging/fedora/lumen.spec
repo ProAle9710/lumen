@@ -65,6 +65,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/lumen.desktop
 %{_datadir}/applications/lumen.desktop
 
 %changelog
+* Wed Dec 30 2026 Lumen <noreply@github.com> - 1.2.2-1
+- Barra y vista general con el fondo animado junto a Blur My Shell 81
+- Opciones: ajustes propios de cada escena
+
 * Sun Dec 27 2026 Lumen <noreply@github.com> - 1.2.1-1
 - Menos uso de CPU, con la misma imagen
 

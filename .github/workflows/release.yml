@@ -72,11 +72,18 @@ jobs:
       contents: read
     steps:
       - name: Dependencias
-        run: dnf install -y rpm-build cargo rust gcc git tar gzip desktop-file-utils wayland-devel pkgconf-pkg-config
+        run: dnf install -y rpm-build cargo rust gcc git tar gzip desktop-file-utils wayland-devel pkgconf-pkg-config gjs
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+
+      - name: Tests de la extensión
+        shell: bash
+        env:
+          LANG: C.UTF-8
+        run: |
+          for t in gnome-extension/lumen@darkware/*.test.js; do gjs -m "$t"; done
 
       - name: Construir RPM
         run: |
